@@ -108,9 +108,11 @@ Each entry shows how many conversations it holds, and the area you chose stays
 chosen while the list refreshes underneath it.
 
 Selecting a row loads that conversation onto the bench: the transcript is
-redrawn and the next turn continues it, writing back to the same session. A
-conversation that has been compressed resolves to its live continuation, so
-you carry on where the work actually is rather than in a stale root.
+redrawn — each reply with its [Thinking fold](#thinking-and-tool-calls), the
+thinking and tool calls stored with that turn — and the next turn continues
+it, writing back to the same session. A conversation that has been compressed
+resolves to its live continuation, so you carry on where the work actually is
+rather than in a stale root.
 
 Conversations started on the bench are recorded like any other, so they appear
 here — and in `curie --resume` — once the first turn has been written.
@@ -277,6 +279,11 @@ fold can still be shut by hand. It is off out of the box, which is the fold's
 own argument.
 
 Replies and errors are never folded.
+
+A turn's thinking is stored with it, so the folds come back with the
+conversation: opened from the logbook, switched back to after a new chat,
+reopened after the console was closed, or duplicated — each reply with the
+thinking and tool calls that led to it, where the live turn showed them.
 
 ## Font
 
@@ -549,6 +556,16 @@ earlier reasoning instead of starting afresh every turn. Off is the model's own
 default: only the current turn's thinking is in its context. Either way the
 thinking is still kept in the logbook and shown in the THINKING folds — the
 switch decides what the *model* is sent.
+
+Saved thinking survives however the conversation is reached. Open it from the
+logbook, switch to a new chat and back, or close the console and reopen it
+later: with PRESERVE on, the next request carries every earlier turn's thinking
+exactly as the live session would have, and the THINKING folds are redrawn
+above each reply. A new chat has PRESERVE in force from its first turn — it is
+a setting in `config.yaml`, not something a conversation has to be told.
+Compaction is the one thing that lets old thinking go: the turns it
+summarises are replaced by the summary, their thinking with them; the turns
+it keeps keep theirs.
 
 ### How they reach the model
 
