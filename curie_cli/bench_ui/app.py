@@ -3971,11 +3971,20 @@ class BenchConsole(
     def _replay(self, history: "list[dict]") -> None:
         """Redraw a stored conversation into the transcript.
 
-        Stored messages carry no reasoning or tool detail (the transcript is
-        what was said, not how), so this renders the two roles that were and
-        skips everything else — system prompts, pivot markers and tool
-        plumbing are not conversation.
+        What was said, and how it was arrived at: every request and reply,
+        and above each reply the thinking and the tool calls stored with the
+        turn, back in a THINKING fold exactly where the live turn drew one —
+        shut or open as the THINKING switch says. The store keeps a turn's
+        thinking (``reasoning`` / ``reasoning_content``) with it, so it comes
+        back however the conversation is reached: picked in the logbook,
+        switched back to, reopened after the console was closed, or
+        duplicated. A step that was only thinking and a tool call, with no
+        words of its own, is still shown — as workings. System prompts,
+        compaction markers and tool results are not conversation and are
+        left out, as they are live.
         """
+        from curie_cli.bench_ui.panes import called_tools, stored_thinking
+
         pane = self._bench()
         if pane is None:
             return
@@ -3987,9 +3996,11 @@ class BenchConsole(
             if message.get("display_kind"):
                 continue
             text = message.get("content") or message.get("text") or ""
-            if not isinstance(text, str) or not text.strip():
-                continue
+            if not isinstance(text, str):
+                text = ""
             if role == "user":
+                if not text.strip():
+                    continue
                 # A skill command is stored as the skill's whole body; shown
                 # as that, a reloaded conversation would open with pages of
                 # someone else's prose under YOU. The line as it was typed is
@@ -4002,8 +4013,17 @@ class BenchConsole(
                 )
                 shown += 1
             elif role == "assistant":
-                pane.write("reply", text.strip())
-                shown += 1
+                thought = stored_thinking(message)
+                tools = called_tools(message)
+                if thought or tools:
+                    pane.replay_workings(thought, tools)
+                    shown += 1
+                if text.strip():
+                    pane.write("reply", text.strip())
+                    shown += 1
+        # A conversation that ends on workings — a tool call with no reply
+        # yet — closes that block the way a finished turn does.
+        pane.end_turn()
         if not shown:
             pane.write(
                 "note", "  This conversation has no stored messages to show."

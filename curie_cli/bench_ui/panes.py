@@ -792,6 +792,41 @@ def fold_title(tools: "list | tuple") -> str:
     return f"{dos.FOLD_WORD} · {_plural(len(tools), 'tool call')}"
 
 
+def stored_thinking(message: Any) -> str:
+    """The thinking a stored assistant message carries, or "".
+
+    ``reasoning`` first — what the agent captured, from the provider's own
+    field or from ``<think>`` tags it lifted out of the reply — then
+    ``reasoning_content``. A blank or one-space value is the pad an echo-back
+    provider is sent, not thinking, and is not shown.
+    """
+    if not isinstance(message, dict):
+        return ""
+    for key in ("reasoning", "reasoning_content"):
+        value = message.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip("\n")
+    return ""
+
+
+def called_tools(message: Any) -> list:
+    """The names of the tools a stored assistant message called, in order."""
+    if not isinstance(message, dict):
+        return []
+    calls = message.get("tool_calls")
+    if not isinstance(calls, (list, tuple)):
+        return []
+    names: list = []
+    for call in calls:
+        if not isinstance(call, dict):
+            continue
+        function = call.get("function")
+        name = function.get("name") if isinstance(function, dict) else call.get("name")
+        if isinstance(name, str) and name.strip():
+            names.append(name.strip())
+    return names
+
+
 def fold_plain_text(lines: "list | tuple", tools: "list | tuple") -> str:
     """A block of workings as plain text — the heading, then the run in order.
 
@@ -1985,6 +2020,28 @@ class BenchPane(Vertical):
             row.mount(self._pen)
             self._fold.restyle(self._palette_now())
         return self._fold
+
+    def replay_workings(self, thought: str, tools: "Iterable[str]" = ()) -> None:
+        """A stored turn's thinking and tool calls, back in a block of workings.
+
+        What a conversation opened from the logbook — or reopened after a
+        restart, or switched back to — shows where the live turn showed its
+        fold: the same fold, shut or open as the THINKING switch says, filled
+        at once. Consecutive stored steps (think, call a tool, think again)
+        share one block, as they did live, until the reply they led to closes
+        it; two runs of thinking in a row are kept apart by a blank line
+        rather than run together.
+        """
+        tools = [name for name in tools if name]
+        if not thought and not tools:
+            return
+        fold = self.fold()
+        if thought:
+            if fold._lines and fold._lines[-1][0] == "reasoning":
+                fold.add_reasoning("\n\n")
+            fold.add_reasoning(thought)
+        for name in tools:
+            fold.add_tool(name)
 
     @property
     def in_workings(self) -> bool:
