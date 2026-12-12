@@ -43,9 +43,10 @@ from textual.reactive import reactive
 from textual.widgets import DataTable, Input, RichLog, Static, TextArea
 
 from agent.prompt_truncation import SET_ASIDE_NOTICE
-from curie_cli.bench_ui import dos
+from curie_cli.bench_ui import dos, naming
 from curie_cli.bench_ui.access import AccessMixin
 from curie_cli.bench_ui.agent_bridge import AgentBridge, coalesce_events
+from curie_cli.bench_ui.agent_controls import AgentControlsMixin
 from curie_cli.bench_ui.chatter_controls import ChatterControlsMixin
 from curie_cli.bench_ui.indicators import (
     ERROR,
@@ -437,7 +438,12 @@ def _palette_of(widget):
 
 
 class BenchConsole(
-    AccessMixin, SlashCommandsMixin, ChatterControlsMixin, LoopControlsMixin, App
+    AccessMixin,
+    SlashCommandsMixin,
+    ChatterControlsMixin,
+    LoopControlsMixin,
+    AgentControlsMixin,
+    App,
 ):
     """``curie ui`` — the bench console."""
 
@@ -608,6 +614,10 @@ class BenchConsole(
         self._chatter_init(settings)
         # Loop Detect: its settings, and the watch kept on each turn.
         self._loop_init(settings)
+        # The agent block on PANEL — model, thinking, the agent's name. See
+        # :mod:`curie_cli.bench_ui.agent_controls`.
+        self._agent_controls_init(settings)
+        self.title = naming.app_title(self.speaker_name)
         #: The lettering, as stored, and how tall the plate it letters is.
         self._typeface = settings.typeface
         self._typeface_rows = settings.typeface_rows
@@ -896,6 +906,10 @@ class BenchConsole(
         self._apply_workings_open()
         self._apply_scrollbars()
         self._apply_resource_monitor()
+        bench = self._bench()
+        if bench is not None:
+            bench.set_name(self.speaker_name)
+        self.call_after_refresh(self._sync_agent_panel)
         self.call_after_refresh(self._sync_access_switches)
         self.call_after_refresh(self._sync_chatter_panel)
         self.call_after_refresh(self._sync_loop_panel)
@@ -928,6 +942,10 @@ class BenchConsole(
             gauge = self._maybe("#gauge-context", DialGauge)
             if ceiling and gauge is not None:
                 gauge.set_reading(0, ceiling)
+            # The agent exists now: which row is in force, and whether its
+            # route takes the THINKING switches, can be said.
+            self._reasoning_level = self._resolved_level()
+            self._sync_agent_panel()
         else:
             self._notify_panel(
                 "No model is configured yet, so the bench cannot run a turn. "
@@ -1029,6 +1047,9 @@ class BenchConsole(
             panel = self._maybe("#pane-panel", PanelPane)
             if panel is not None and panel.fonts_stale:
                 panel.reload_fonts(self._settings_now(), self._face, force=True)
+            # The model list is config, which anything may have edited since
+            # the pane was last drawn — and it is cheap: nothing is fetched.
+            self._sync_model_panel()
         elif key == "schedule":
             # Re-read on the way in rather than only on the timer: the pane
             # may have been off screen for an hour, and a table of countdowns
@@ -1154,6 +1175,8 @@ class BenchConsole(
             self._chatter_action(action)
         elif action == "loop-detect" or action.startswith("loop-"):
             self._loop_action(action)
+        elif self._agent_action(action):
+            pass
         else:
             self.show_pane(action)
 
@@ -1525,6 +1548,18 @@ class BenchConsole(
         event.stop()
         self._store_typed_sudo_password()
 
+    @on(Input.Submitted, "#name-input")
+    def _name_submitted(self, event: Input.Submitted) -> None:
+        """Enter in PANEL → NAME's field: the same as SET."""
+        event.stop()
+        self._set_name_from_field()
+
+    @on(DataTable.RowSelected, "#model-table")
+    def _model_selected(self, event: DataTable.RowSelected) -> None:
+        """PANEL → MODEL: move the conversation onto the selected model."""
+        event.stop()
+        self._model_row_chosen(event.cursor_row)
+
     def _store_typed_sudo_password(self) -> None:
         """STORE (or Enter in the field): keep what was typed, then clear it.
 
@@ -1855,6 +1890,12 @@ class BenchConsole(
         parse must degrade to a stale readout rather than to a traceback
         painted across the interface.
         """
+        # A model another window chose while a turn was running here waits
+        # for the turn to end, and is checked for on every tick until then.
+        try:
+            self._adopt_pending_model()
+        except Exception:
+            pass
         try:
             changed = self._sync.changes()
         except Exception:
@@ -1975,6 +2016,7 @@ class BenchConsole(
             moved.append("SUDO UNLOCK on" if settings.sudo_unlock else "SUDO UNLOCK off")
         moved.extend(self._chatter_adopt(settings.chatter))
         moved.extend(self._loop_adopt(settings.loop_detect))
+        moved.extend(self._agent_adopt(settings))
 
         # The skin belongs to the CLI and the TUI as much as to this console,
         # so it is put back into the skin engine rather than merely noted:
@@ -1999,7 +2041,7 @@ class BenchConsole(
         self._sync_reading_switches()
         self.call_after_refresh(self.paint_masthead)
         self._notify_panel(
-            "Display settings changed in another Curie window — "
+            f"Settings changed in another {self.speaker_name} window — "
             + ", ".join(moved)
             + ". This console has caught up.",
             seconds=6.0,
@@ -2057,6 +2099,10 @@ class BenchConsole(
             sudo_unlock=self._sudo_unlock,
             chatter=self._chatter_settings,
             loop_detect=self._loop_settings,
+            name=self.speaker_name,
+            preserve_thinking=self._preserve_thinking,
+            reasoning=self._reasoning_level,
+            model_target=tuple(self._model_target_seen),
         )
 
     def _apply_frames(self) -> None:
@@ -2555,6 +2601,8 @@ class BenchConsole(
         if self.bridge.busy:
             self._notify_panel("A turn is running — Ctrl+C stops it first.")
             return
+        if self._model_change_blocks("ask again"):
+            return
         prompt = self._take_back_last_exchange()
         if not prompt:
             self._notify_panel("Nothing to send again — no request yet.")
@@ -2577,6 +2625,8 @@ class BenchConsole(
         """
         if self.bridge.busy:
             self._notify_panel("A turn is running — Ctrl+C stops it first.")
+            return
+        if self._model_change_blocks("go back"):
             return
         prompt = self._take_back_last_exchange()
         if prompt is None:
@@ -2741,6 +2791,8 @@ class BenchConsole(
         if self.bridge.busy:
             self._notify_panel("A turn is already running — Ctrl+C stops it.")
             return
+        if self._model_change_blocks("send it"):
+            return
 
         egg = _easter_egg(message)
         if egg is not None:
@@ -2772,6 +2824,8 @@ class BenchConsole(
         body, and the transcript shows the line that was typed.
         """
         if not message.strip():
+            return
+        if self._model_change_blocks("send it"):
             return
         # The reader has spoken, so a resume Loop Detect had lined up is
         # theirs to make or not: their message is the next turn.
@@ -3746,6 +3800,8 @@ class BenchConsole(
                 "can be swapped."
             )
             return
+        if self._model_change_blocks("open it"):
+            return
         # Reading the transcript and rebuilding the agent both touch the
         # database and the provider resolver, so they go on a worker; the
         # console stays responsive and says what it is doing meanwhile.
@@ -3769,6 +3825,8 @@ class BenchConsole(
                 "A turn is running — Ctrl+C stops it, then a new "
                 "conversation can be started."
             )
+            return
+        if self._model_change_blocks("start a new conversation"):
             return
         self._loop_forget()
         pane = self._bench()
@@ -3795,6 +3853,9 @@ class BenchConsole(
         gauge = self._maybe("#gauge-context", DialGauge)
         if gauge is not None:
             gauge.set_reading(0, self.bridge.describe().get("context_length") or 1)
+        # A new agent, built from config: the row in force and the route the
+        # THINKING block describes are its, not the old one's.
+        self._sync_agent_panel()
         self._notify_panel("New conversation. The bench is clear.")
         composer = self._maybe("#composer", Composer)
         if composer is not None:
@@ -3822,6 +3883,8 @@ class BenchConsole(
                 "A turn is running — Ctrl+C stops it, then the conversation "
                 "can be copied."
             )
+            return
+        if self._model_change_blocks("copy it"):
             return
         if self._duplicating:
             self._notify_panel("Already copying a conversation — one moment.")
@@ -3899,6 +3962,7 @@ class BenchConsole(
         pane.clear_transcript()
         self._replay(history)
         self._reload_logbook(mark=session_id)
+        self._sync_agent_panel()
         self._notify_panel(
             f"{session_id} is on the bench — {len(history):,} message(s) "
             "loaded. The next turn continues it."
@@ -4014,6 +4078,7 @@ class BenchConsole(
                     width,
                     self._plate_subject(),
                     lettering,
+                    titles=naming.masthead_titles(self.speaker_name),
                 )
             )
             plate.display = not self._chrome_hidden
@@ -4034,7 +4099,7 @@ class BenchConsole(
                 body.append(lead)
                 body.append(row.ljust(block), style=f"bold {accent}")
         else:
-            body = Text("CURIE AGENT — BENCH TERMINAL", style=f"bold {accent}")
+            body = Text(naming.plate_title(self.speaker_name), style=f"bold {accent}")
         plate.update(
             Panel(
                 body,
@@ -4077,7 +4142,7 @@ class BenchConsole(
         return list(
             plan_wordmark(
                 self._face,
-                dos.MASTHEAD_TITLES,
+                naming.masthead_titles(self.speaker_name),
                 rows=self._typeface_rows,
                 columns=columns,
             ).lines
@@ -4117,6 +4182,9 @@ class BenchConsole(
             ("F6 → DISPLAY", "re-skin as a DOS phosphor terminal"),
             ("F6 → READING", "open the thinking by default; the scroll bar"),
             ("F6 → VISION", "send images straight to the model, or have them described"),
+            ("F6 → MODEL", "move this conversation onto another configured model"),
+            ("F6 → THINKING", "reasoning effort OFF/LOW/HIGH/XHIGH; keep earlier thinking"),
+            ("F6 → NAME", "what the console calls the agent"),
             ("F6 → FONT", "letter the title plate with a font of your own"),
             ("Ctrl+G", "ask the last request again, without the old answer"),
             ("Ctrl+B", "take back one message, into the composer"),

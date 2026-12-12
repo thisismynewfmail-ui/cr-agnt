@@ -41,6 +41,7 @@ import math
 from dataclasses import dataclass
 from typing import Any, Dict, Mapping, Sequence, Tuple
 
+from rich.cells import cell_len
 from rich.text import Text
 
 from curie_cli.bench_ui.contrast import (
@@ -743,6 +744,7 @@ def masthead(
     width: int,
     subject: str = "",
     lettering: "Sequence[str] | None" = None,
+    titles: "Sequence[str]" = MASTHEAD_TITLES,
 ) -> Text:
     """The title plate: a double frame with the name set into its top rule.
 
@@ -756,6 +758,10 @@ def masthead(
     from a title that did not fit produces a box with one corner past the edge
     of the window — which does not look like a narrow window, it looks like a
     rendering fault.
+
+    ``titles`` is the ladder the title is taken from, longest first —
+    :data:`MASTHEAD_TITLES`, or the same ladder with the console's own name
+    for the agent (:func:`curie_cli.bench_ui.naming.masthead_titles`).
 
     ``lettering`` is the wordmark rendered from a chosen font, as rows of
     half-block glyphs (see :mod:`curie_cli.bench_ui.fonts`). It goes *inside*
@@ -775,14 +781,14 @@ def masthead(
 
     top = Text(no_wrap=True)
     title = next(
-        (name for name in MASTHEAD_TITLES if len(name) + MASTHEAD_INSET + 1 <= inner),
+        (name for name in titles if cell_len(name) + MASTHEAD_INSET + 1 <= inner),
         "",
     )
     left = MASTHEAD_INSET if title else 0
     top.append(BOX_TL + BOX_H * left, style=border)
     if title:
         top.append(title, style=f"bold {accent}")
-    top.append(BOX_H * (inner - left - len(title)) + BOX_TR, style=border)
+    top.append(BOX_H * (inner - left - cell_len(title)) + BOX_TR, style=border)
 
     settings = "  ".join(
         (
@@ -858,6 +864,7 @@ def preview(
     width: int,
     chosen: int = DEFAULT_GLOW,
     scanlines: bool = True,
+    sample: str = PREVIEW_SAMPLE,
 ) -> Text:
     """The tube at all five brightnesses at once, one step per row.
 
@@ -888,10 +895,10 @@ def preview(
         out.append(f"{marker} ", style=f"{painted['accent']} on {ground}")
         out.append(f"{GLOW_LABELS[level]:<7}", style=f"bold {painted['dim']} on {ground}")
         out.append("░▒▓█ ", style=f"{painted['primary']} on {ground}")
-        out.append(PREVIEW_SAMPLE, style=f"{painted['foreground']} on {ground}")
+        out.append(sample, style=f"{painted['foreground']} on {ground}")
         # The rest of the row is the glass itself, which is the half of the
         # trade the swatch above cannot show.
-        drawn = 2 + 7 + 5 + len(PREVIEW_SAMPLE)
+        drawn = 2 + 7 + 5 + cell_len(sample)
         out.append(" " * max(0, width - drawn), style=f"on {ground}")
     return out
 
@@ -1123,14 +1130,21 @@ Screen.-dos #approval-choices .panel-button.-chosen {
     color: $bench-background;
 }
 
-Screen.-dos #sudo-password {
+Screen.-dos #sudo-password,
+Screen.-dos #name-input {
     background: $bench-background;
     color: $bench-foreground;
 }
 
-Screen.-dos #sudo-password:focus {
+Screen.-dos #sudo-password:focus,
+Screen.-dos #name-input:focus {
     background: $bench-band;
     color: $bench-ink;
+}
+
+Screen.-dos #reasoning-row .panel-button.-chosen {
+    background: $bench-primary;
+    color: $bench-background;
 }
 
 /* The composer's own highlights. Textual paints the cursor's line with its

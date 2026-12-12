@@ -81,6 +81,10 @@ def test_the_switch_flips_the_agents_own_setting_both_ways(mode):
                 app.query_one("#vision-note").render()
             )
 
+            # The first throw put a notice above the pane, which moves the
+            # page under the pointer; bring the switch back into view.
+            switch.scroll_visible(animate=False)
+            await _settle(pilot)
             await pilot.click("#switch-vision-direct")
             await _settle(pilot)
             assert not switch.is_on

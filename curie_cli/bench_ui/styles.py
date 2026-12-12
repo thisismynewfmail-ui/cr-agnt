@@ -667,6 +667,90 @@ Collapsible > Contents {
    stylesheet, because these widgets are on the pane in both modes — the DOS
    half only says what colour they are. */
 
+/* ── The agent block: model, thinking, name ────────────────────────── */
+
+/* A screenful of configured models without becoming the pane: a long
+   providers: block scrolls inside the table. */
+#model-table {
+    height: 8;
+    margin-bottom: 1;
+}
+
+#model-controls {
+    height: 1;
+    layout: horizontal;
+}
+
+#model-readout {
+    width: 1fr;
+    height: 1;
+}
+
+#model-note,
+#thinking-note,
+#name-note {
+    height: auto;
+    margin-bottom: 1;
+}
+
+/* The four effort levels in a row, like the approval bar's answers: one of
+   them is the one in force. */
+#reasoning-row {
+    height: 1;
+    layout: horizontal;
+}
+
+#reasoning-label,
+#name-label {
+    width: 11;
+    height: 1;
+    padding: 0 0 0 1;
+    color: $bench-secondary;
+    text-style: bold;
+}
+
+#reasoning-row .panel-button,
+#name-controls .panel-button {
+    margin-right: 1;
+}
+
+#reasoning-row .panel-button.-chosen {
+    background: $bench-accent;
+    color: $bench-background;
+}
+
+#reasoning-readout {
+    height: auto;
+    margin-bottom: 1;
+}
+
+#thinking-switches {
+    height: auto;
+}
+
+#name-controls {
+    height: 1;
+    layout: horizontal;
+    margin-bottom: 1;
+}
+
+/* One row, like the sudo field: a bordered Input is three rows tall. */
+#name-input {
+    width: 1fr;
+    max-width: 34;
+    height: 1;
+    border: none;
+    padding: 0 1;
+    margin-right: 1;
+    background: $bench-panel;
+    color: $bench-foreground;
+}
+
+#name-input:focus {
+    border: none;
+    background: $bench-selection;
+}
+
 #display-switches {
     height: auto;
     margin-bottom: 1;

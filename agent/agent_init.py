@@ -471,6 +471,48 @@ def _custom_provider_extra_body_for_agent(
     return fallback
 
 
+def _read_preserve_thinking_from_config() -> bool:
+    """``agent.preserve_thinking`` from config.yaml; False on any error.
+
+    Strictly a boolean switch: only a real ``true`` (or its YAML spellings
+    already parsed to one) turns it on, so a malformed value cannot start
+    replaying thinking nobody asked to keep.
+    """
+    try:
+        from curie_cli.config import load_config_readonly
+
+        agent_cfg = load_config_readonly().get("agent") or {}
+        return isinstance(agent_cfg, dict) and agent_cfg.get("preserve_thinking") is True
+    except Exception:
+        return False
+
+
+def _install_replays_thinking_probe(agent) -> None:
+    """Let the context engine ask whether this agent replays old thinking.
+
+    The compressor's tail-budget walks must charge stored thinking exactly
+    when the request ships it (#84371), and whether it ships depends on the
+    agent's opt-ins as well as the route — see
+    :func:`agent.turn_context.agent_replays_stale_thinking`. A weak reference,
+    so the engine never keeps a dead agent alive; a context-engine plugin
+    that will not take the attribute is left as it was.
+    """
+    import weakref
+
+    from agent.turn_context import agent_replays_stale_thinking
+
+    ref = weakref.ref(agent)
+
+    def probe() -> bool:
+        owner = ref()
+        return owner is not None and agent_replays_stale_thinking(owner)
+
+    try:
+        agent.context_compressor.replays_thinking_probe = probe
+    except Exception:
+        pass
+
+
 def _merge_custom_provider_extra_body(agent, custom_providers: List[Dict[str, Any]]) -> None:
     extra_body = _custom_provider_extra_body_for_agent(
         provider=agent.provider,
@@ -967,6 +1009,12 @@ def init_agent(
     # Read once at init; switch_model / try_activate_fallback / restore
     # keep it in sync with the active provider.
     agent._reasoning_echo_flag = agent._read_reasoning_echo_from_config()
+    # Preserved thinking (``agent.preserve_thinking``): send a turn's thinking
+    # back with it, and ask the model's chat template to keep it, on routes
+    # whose template can (agent.thinking_template). Read once at init like the
+    # flag above; a surface that changes it live (the bench console's PANEL)
+    # sets the attribute on the agents it holds. Off on every other route.
+    agent.preserve_thinking = _read_preserve_thinking_from_config()
     agent.service_tier = service_tier
     agent.request_overrides = dict(request_overrides or {})
     agent.prefill_messages = prefill_messages or []  # Prefilled conversation turns
@@ -2875,6 +2923,7 @@ def init_agent(
             _bind_session_state(session_db=session_db, session_id=agent.session_id)
         except Exception:
             pass
+    _install_replays_thinking_probe(agent)
     agent.compression_enabled = compression_enabled
     agent.compression_in_place = compression_in_place
     # Apply micro-compaction settings to the compressor (feature is opt-in)

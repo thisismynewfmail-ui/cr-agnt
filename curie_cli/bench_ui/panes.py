@@ -24,7 +24,7 @@ from textual.message import Message
 from textual.widget import Widget
 from textual.widgets import Collapsible, DataTable, Input, RichLog, Select, Static, TextArea
 
-from curie_cli.bench_ui import dos
+from curie_cli.bench_ui import dos, naming
 from curie_cli.bench_ui.access import (
     APPROVAL_ARMING_SECONDS,
     APPROVAL_CHOICES,
@@ -46,6 +46,7 @@ from curie_cli.bench_ui.indicators import (
 from curie_cli.bench_ui.monitor_styles import STYLES as MONITOR_STYLES
 from curie_cli.bench_ui.resources import ResourceMonitor
 from curie_cli.bench_ui.settings import (
+    REASONING_LEVELS,
     list_piper_voices,
     piper_voices_dir,
     read_settings,
@@ -1049,7 +1050,7 @@ class Entry(Horizontal):
     BODY_ROLES = {"error": "error", "loop": "dim"}
 
     @staticmethod
-    def marks_for(palette) -> dict:
+    def marks_for(palette, name=None) -> dict:
         """The speaker marks of whichever display mode is painting.
 
         The DOS set is not a restyling of this one, it is a different
@@ -1057,15 +1058,29 @@ class Entry(Horizontal):
         so the fault mark there is CP437's double exclamation. A mark the
         period could not have printed is the detail that gives the whole
         thing away.
+
+        ``name`` is what the console calls the agent (``ui.name``); the
+        reply's label carries it. For the shipped name the table itself is
+        returned.
         """
-        return dos.ENTRY_MARKS if getattr(palette, "dos", False) else Entry.MARKS
+        marks = dos.ENTRY_MARKS if getattr(palette, "dos", False) else Entry.MARKS
+        return naming.with_name(marks, name)
 
     def __init__(self, kind: str, text: str, palette=None, live: bool = False,
-                 **kwargs) -> None:
+                 name: str = naming.DEFAULT_NAME, **kwargs) -> None:
         super().__init__(**kwargs)
         self.kind = kind
         self.entry_text = text
         self._palette = palette
+        #: What the console calls the agent, for the reply's label and for
+        #: the gutter's width — which every entry shares, so the reader's
+        #: lines and the agent's start at one edge whoever is speaking.
+        self._name = naming.normalise_name(name)
+        #: The width last put on the gutter inline, or None while the
+        #: stylesheet's own applies. Remembered because clearing or setting
+        #: an inline width costs a layout pass even when nothing changes,
+        #: and a streaming reply repaints its entry many times a second.
+        self._gutter_inline: "int | None" = None
         #: Whether text is still streaming in. Only a live entry is drawn a
         #: widget per paragraph (see :class:`EntryBody`); a finished one is
         #: one piece of text — the same lines, and a fraction of the widgets
@@ -1108,6 +1123,27 @@ class Entry(Horizontal):
         self.set_class(compact, "-compact")
         self._paint()
 
+    def set_name(self, name: str) -> None:
+        """Relabel with what the console now calls the agent."""
+        name = naming.normalise_name(name)
+        if name != self._name:
+            self._name = name
+            self._paint()
+
+    def _sync_gutter_width(self) -> None:
+        """The gutter as wide as the agent's label needs, or the sheet's own.
+
+        Only when the label is longer than the shipped one, and never while
+        compact — there the gutter is the glyph alone and the stylesheet's
+        two columns apply. Inline only when it must be, so the stylesheet
+        still owns the gutter for everyone who never renames the agent.
+        """
+        wide = naming.gutter_width(self._name)
+        wanted = None if self._compact or wide == naming.GUTTER_MIN else wide
+        if wanted != self._gutter_inline:
+            self._gutter_inline = wanted
+            self._gutter.styles.width = wanted
+
     def _paint(self) -> None:
         palette = self._palette or _app_palette(self)
         if self.kind == "kv":
@@ -1118,8 +1154,11 @@ class Entry(Horizontal):
             )
             self._body.show([what], palette["dim"])
             return
-        full, short, role = self.marks_for(palette).get(self.kind, ("", "", "dim"))
+        full, short, role = self.marks_for(palette, self._name).get(
+            self.kind, ("", "", "dim")
+        )
         label = short if self._compact else full
+        self._sync_gutter_width()
         self._gutter.update(
             Text(label, style=f"bold {palette[role]}", no_wrap=True,
                  overflow="ellipsis")
@@ -1300,6 +1339,10 @@ class BenchPane(Vertical):
         #: a file stat per tool call.
         self._workings_open = False
         self._scrollbars = True
+        #: What the console calls the agent — pushed down from the console
+        #: like the two above, and for the same reason: every reply entry is
+        #: built with it, mid-stream.
+        self._name = naming.DEFAULT_NAME
 
     # ── The transcript ───────────────────────────────────────────────────
 
@@ -1427,7 +1470,7 @@ class BenchPane(Vertical):
 
     def _build(self, kind: str, text: str):
         if kind in self.GUTTERED:
-            entry = Entry(kind, text, self._palette_now())
+            entry = Entry(kind, text, self._palette_now(), name=self._name)
             entry.set_compact(getattr(self, "_compact", False))
             return entry
         return Static(
@@ -1557,7 +1600,7 @@ class BenchPane(Vertical):
         if self._reply is not None:
             return
         self._seal_fold()
-        widget = Entry("reply", "", self._palette_now(), live=True)
+        widget = Entry("reply", "", self._palette_now(), live=True, name=self._name)
         widget.set_compact(getattr(self, "_compact", False))
         self._reply_index = len(self._entries)
         self._entries.append(("reply", "", widget))
@@ -1605,11 +1648,31 @@ class BenchPane(Vertical):
 
     #: How each speaker is introduced in a copied conversation. Words, not
     #: the gutter's glyphs: the clipboard goes to a mail, a ticket or another
-    #: chat, none of which shares this console's alphabet.
+    #: chat, none of which shares this console's alphabet. The reply's is the
+    #: agent's name as the console letters it — see :meth:`copy_labels`.
     COPY_LABELS = {
         "user": "YOU", "reply": "CURIE", "error": "FAULT",
         "loop": "LOOP", "auto": "AUTO",
     }
+
+    def copy_labels(self) -> dict:
+        """:data:`COPY_LABELS`, with the reply named as the console names it."""
+        if naming.is_default(self._name):
+            return self.COPY_LABELS
+        return {**self.COPY_LABELS, "reply": naming.stencil(self._name)}
+
+    def set_name(self, name: str) -> None:
+        """What the console calls the agent, on every reply on screen.
+
+        A retired block is rebuilt with the name in force when it comes
+        back, so only the mounted ones need telling.
+        """
+        self._name = naming.normalise_name(name)
+        for _kind, _text, widget in self._entries:
+            if isinstance(widget, Entry):
+                widget.set_name(self._name)
+        if self._reply is not None:
+            self._reply.set_name(self._name)
 
     def transcript_text(self) -> str:
         """The chat window as plain text — what Ctrl+Shift+C copies.
@@ -1622,6 +1685,7 @@ class BenchPane(Vertical):
         """
         blocks: list[str] = []
         pairs: list[str] = []
+        labels = self.copy_labels()
 
         def close_pairs() -> None:
             if pairs:
@@ -1643,7 +1707,7 @@ class BenchPane(Vertical):
             body = str(text or "").strip()
             if not body:
                 continue
-            label = self.COPY_LABELS.get(kind)
+            label = labels.get(kind)
             blocks.append(f"{label}: {body}" if label else body)
         close_pairs()
         return "\n\n".join(blocks)
@@ -2112,6 +2176,15 @@ def _app_palette(widget):
     return widget.app.bench_palette
 
 
+def _app_name(widget) -> str:
+    """What the console calls the agent, read off the app — or the shipped
+    name for a widget that is not mounted in one."""
+    try:
+        return naming.normalise_name(getattr(widget.app, "speaker_name", ""))
+    except Exception:
+        return naming.DEFAULT_NAME
+
+
 def _is_dos(palette) -> bool:
     """Whether this palette was painted by the DOS mode."""
     return bool(getattr(palette, "dos", False))
@@ -2383,6 +2456,16 @@ class InstrumentsPane(Vertical):
     def on_mount(self) -> None:
         table = self.query_one("#instrument-table", DataTable)
         table.add_columns("SETTING", "VALUE")
+        self.reload()
+
+    def reload(self) -> None:
+        """Re-read what the install is wired to — after a model swap, most of
+        all, when the table would otherwise go on naming the model left."""
+        try:
+            table = self.query_one("#instrument-table", DataTable)
+        except Exception:
+            return
+        table.clear()
         for name, value in _read_runtime_settings():
             table.add_row(name, value)
 
@@ -2421,7 +2504,18 @@ class PanelPane(VerticalScroll):
     then wonders why the skin table stopped doing anything has been misled by
     the ordering, so the ordering says which contains which — and the note
     under the skin table says it in words while the mode is on.
+
+    Straight after it comes the agent block — MODEL, THINKING, NAME — the
+    settings that change the agent rather than the console's looks; see
+    :mod:`curie_cli.bench_ui.agent_controls`, which owns what they say.
     """
+
+    #: The THINKING block's one switch. The four effort buttons beside it are
+    #: :data:`~curie_cli.bench_ui.settings.REASONING_LEVELS`.
+    THINKING_ROWS = (
+        ("preserve-thinking", "PRESERVE",
+         "keep earlier turns' thinking in the model's context"),
+    )
 
     #: Rows in the switch block, in order: (id, label, what it does).
     SWITCH_ROWS = (
@@ -2518,6 +2612,40 @@ class PanelPane(VerticalScroll):
             yield Static("", id="display-readout", classes="note")
         yield PhosphorPreview(id="phosphor-preview")
         yield Static("", id="display-note", classes="note")
+
+        # The agent block: which model answers, how it thinks, what it is
+        # called. Straight after DISPLAY — which stays first, the switch the
+        # page opens on — because these change what every turn *is*, where
+        # everything below them changes how the console looks.
+        yield _head("MODEL — which model answers")
+        yield DataTable(id="model-table", cursor_type="row")
+        with Horizontal(id="model-controls"):
+            yield PanelButton("RELOAD", "model-reload", id="model-reload")
+            yield Static("", id="model-readout", classes="note")
+        yield Static("", id="model-note", classes="note")
+
+        yield _head("THINKING — reasoning effort, preserved thinking")
+        with Horizontal(id="reasoning-row"):
+            yield Static("EFFORT", id="reasoning-label")
+            for level, label in REASONING_LEVELS:
+                yield PanelButton(label, f"reasoning-{level}", id=f"reasoning-{level}")
+        yield Static("", id="reasoning-readout", classes="note")
+        with Vertical(id="thinking-switches"):
+            for switch_id, label, blurb in self.THINKING_ROWS:
+                yield ToggleSwitch(switch_id, label, blurb, id=f"switch-{switch_id}")
+        yield Static("", id="thinking-note", classes="note")
+
+        yield _head("NAME — what this console calls the agent")
+        with Horizontal(id="name-controls"):
+            yield Static("NAME", id="name-label")
+            yield Input(
+                placeholder="type a name, then Enter or SET",
+                max_length=naming.MAX_NAME,
+                id="name-input",
+            )
+            yield PanelButton("SET", "name-set", id="name-set")
+            yield PanelButton("RESET", "name-reset", id="name-reset")
+        yield Static("", id="name-note", classes="note")
 
         yield _head("READING — the chat window")
         with Vertical(id="reading-switches"):
@@ -2657,6 +2785,9 @@ class PanelPane(VerticalScroll):
         yield Static("", id="chatter-note", classes="note")
 
     def on_mount(self) -> None:
+        models = self.query_one("#model-table", DataTable)
+        models.add_columns("MODEL", "PROVIDER", "FROM", "WHERE")
+
         tubes = self.query_one("#phosphor-table", DataTable)
         tubes.add_columns("PHOSPHOR", "TUBE", "WHAT IT IS LIKE")
 
@@ -2683,6 +2814,98 @@ class PanelPane(VerticalScroll):
         self.reload_display()
         self.reload_voices()
         self.refresh_switches()
+
+    # ── The agent: model, thinking, name ─────────────────────────────────
+    #
+    # These only draw. What is listed, what is in force and what the notes
+    # say are worked out by the console (curie_cli.bench_ui.agent_controls),
+    # which owns the agent the block describes.
+
+    def refresh_models(self, rows, active: int, readout: str, note) -> None:
+        """Redraw the MODEL list: ``rows`` are (model, provider, from, where).
+
+        The row in force is marked; the cursor is left where the reader put
+        it, so a redraw while they work down the list does not lose their
+        place — and starts on the model in force the first time.
+
+        Rebuilt only when what it lists has changed. The list is redrawn
+        whenever the agent or the config might have moved — the agent coming
+        up, the pane being shown, another window's write — and rebuilding an
+        unchanged table on each of those would reset the reader's place and
+        nudge the page under the pointer for nothing.
+        """
+        try:
+            table = self.query_one("#model-table", DataTable)
+        except Exception:
+            return
+        drawn = (tuple(tuple(row) for row in rows), active)
+        if drawn != getattr(self, "_models_drawn", None):
+            self._models_drawn = drawn
+            cursor = table.cursor_row if table.row_count else -1
+            table.clear()
+            for index, (model, provider, source, where) in enumerate(rows):
+                marker = "▶ " if index == active else "  "
+                table.add_row(marker + model, provider, source, where)
+            if not rows:
+                table.add_row("—", "—", "—", "no model configured — set one with `curie model`")
+            if not 0 <= cursor < table.row_count:
+                cursor = active if active >= 0 else 0
+            try:
+                # Not scrolled into view: the table is high on a long page the
+                # reader may be anywhere down, and a redraw must not move them.
+                table.move_cursor(row=cursor, scroll=False)
+            except Exception:
+                pass
+        dim = _palette(self, "dim")
+        try:
+            self.query_one("#model-readout", Static).update(Text(f"  {readout}", style=dim))
+            self.query_one("#model-note", Static).update(
+                Text("\n".join(f"  {line}" for line in note), style=dim)
+            )
+        except Exception:
+            pass
+
+    def refresh_thinking(self, level: str, preserve: bool, readout: str, note) -> None:
+        """Mark the effort in force, throw PRESERVE, and say what they do."""
+        for each, _label in REASONING_LEVELS:
+            try:
+                button = self.query_one(f"#reasoning-{each}", PanelButton)
+            except Exception:
+                return
+            button.set_chosen(each == level)
+        try:
+            self.query_one("#switch-preserve-thinking", ToggleSwitch).set_on(preserve)
+        except Exception:
+            return
+        dim = _palette(self, "dim")
+        try:
+            self.query_one("#reasoning-readout", Static).update(Text(f"  {readout}", style=dim))
+            self.query_one("#thinking-note", Static).update(
+                Text("\n".join(f"  {line}" for line in note), style=dim)
+            )
+        except Exception:
+            pass
+
+    def refresh_name(self, name: str, note) -> None:
+        """Show the name in force — in the field's placeholder, never typed
+        into it, so a reader's half-typed name is not overwritten."""
+        try:
+            field = self.query_one("#name-input", Input)
+            field.placeholder = f"now: {name} — type a new one, then Enter or SET"
+            self.query_one("#name-note", Static).update(
+                Text("\n".join(f"  {line}" for line in note), style=_palette(self, "dim"))
+            )
+        except Exception:
+            pass
+
+    def refresh_name_samples(self) -> None:
+        """Redraw the two previews that letter the agent's name."""
+        for selector, kind in (("#font-preview", FontPreview), ("#phosphor-preview", PhosphorPreview)):
+            try:
+                widget = self.query_one(selector, kind)
+            except Exception:
+                continue
+            widget.refresh(layout=True)
 
     # ── The display mode ─────────────────────────────────────────────────
 
@@ -3067,7 +3290,10 @@ class PanelPane(VerticalScroll):
         if not face.custom or not columns:
             return None
         return plan_wordmark(
-            face, dos.MASTHEAD_TITLES, rows=settings.typeface_rows, columns=columns
+            face,
+            naming.masthead_titles(_app_name(self)),
+            rows=settings.typeface_rows,
+            columns=columns,
         )
         plan = plan_wordmark(face, dos.MASTHEAD_TITLES, rows=rows, columns=columns)
         if plan.shrunk:
@@ -3240,7 +3466,18 @@ class PanelButton(Static):
         super().__init__(**kwargs)
         self.button_label = label
         self.button_action = action
+        #: Whether this button is the one in force in a row of choices
+        #: (THINKING's effort levels). Drawn with a marker as well as a
+        #: colour, so it reads on a skin whose colours are close together.
+        self.chosen = False
         self.add_class("panel-button")
+
+    def set_chosen(self, value: bool) -> None:
+        value = bool(value)
+        if value != self.chosen:
+            self.chosen = value
+            self.set_class(value, "-chosen")
+            self.refresh(layout=True)
 
     def render(self) -> Text:
         palette = _app_palette(self)
@@ -3249,7 +3486,8 @@ class PanelButton(Static):
         # which on that ground would be a hole rather than a key.
         ink = palette["ink"] if _is_dos(palette) else palette["foreground"]
         out = Text(no_wrap=True)
-        out.append(f" {self.button_label} ", style=f"bold {ink}")
+        label = f"▶{self.button_label}" if self.chosen else self.button_label
+        out.append(f" {label} ", style=f"bold {ink}")
         return out
 
     def on_click(self) -> None:
@@ -3312,8 +3550,16 @@ class FontPreview(Widget):
 
     #: The same ladder the title plate walks, so the preview is a preview of
     #: the plate and not of some other rendering — a sample that letters at a
-    #: size the plate will never use is worse than no sample.
+    #: size the plate will never use is worse than no sample. With the agent
+    #: renamed it is the renamed ladder — see :meth:`samples`.
     SAMPLES = ("CURIE AGENT — BENCH TERMINAL", "CURIE AGENT", "CURIE")
+
+    def samples(self) -> tuple:
+        """The plate's ladder for the name the console uses, unpadded."""
+        name = _app_name(self)
+        if naming.is_default(name):
+            return self.SAMPLES
+        return tuple(title.strip() for title in naming.masthead_titles(name))
 
     DEFAULT_CSS = """
     FontPreview {
@@ -3343,7 +3589,7 @@ class FontPreview(Widget):
         if face is None or not face.custom:
             return []
         return render_wordmark(
-            face, self.SAMPLES, rows=self._rows, columns=max(4, width - 2)
+            face, self.samples(), rows=self._rows, columns=max(4, width - 2)
         )
 
     def render(self) -> Text:
@@ -3404,6 +3650,7 @@ class PhosphorPreview(Widget):
             max(24, self.size.width or 48),
             chosen=self._glow,
             scanlines=self._scanlines,
+            sample=naming.preview_sample(_app_name(self)),
         )
 
 

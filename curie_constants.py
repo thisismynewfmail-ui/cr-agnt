@@ -1496,14 +1496,28 @@ def resolve_per_model_reasoning_effort(model: str, overrides: dict | None) -> di
 
     First non-None parse_reasoning_effort result wins.
     """
+    key = matching_reasoning_override_key(model, overrides)
+    if key is None:
+        return None
+    return parse_reasoning_effort(overrides[key])
+
+
+def matching_reasoning_override_key(model: str, overrides: dict | None) -> str | None:
+    """The ``agent.reasoning_overrides`` key that decides *model*'s effort.
+
+    The key exactly as written in config.yaml — whichever spelling the user
+    chose — so a surface that changes the effort for the model in force can
+    change *that* entry instead of the global one it would lose to. ``None``
+    when no override applies. Same walk, same order and same "first
+    parseable value wins" rule as :func:`resolve_per_model_reasoning_effort`,
+    which is built on it, so the two can never disagree.
+    """
     if not overrides or not isinstance(overrides, dict) or not model:
         return None
 
     for variant in _canonical_model_variants(model):
-        if variant in overrides:
-            result = parse_reasoning_effort(overrides[variant])
-            if result is not None:
-                return result
+        if variant in overrides and parse_reasoning_effort(overrides[variant]) is not None:
+            return variant
 
     return None
 
