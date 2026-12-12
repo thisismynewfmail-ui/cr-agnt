@@ -1192,6 +1192,21 @@ agent:
   #   "deepseek/deepseek-v4-pro": "xhigh" # dots and dashes are interchangeable
   reasoning_overrides: {}
 
+  # Self-hosted thinking models (Qwen3 / Qwen3.6, GLM-4.5+, Gemma 4 served by
+  # vLLM, SGLang or llama.cpp on this machine or the local network) read their
+  # thinking switches from their chat template. For those, reasoning_effort
+  # "none" also sends chat_template_kwargs.enable_thinking: false, and a level
+  # sends enable_thinking: true. Any other custom provider opts in by having
+  # chat_template_kwargs in its extra_body.
+  #
+  # preserve_thinking: send each turn's thinking back with it (as
+  # reasoning_content) and ask the template to keep it
+  # (chat_template_kwargs.preserve_thinking: true — Qwen3.6). Off keeps the
+  # template's default: only the current turn's thinking is in context.
+  # Same routes as above; every other route is unaffected.
+  # The bench console (`curie ui`) sets both on its PANEL pane, under THINKING.
+  preserve_thinking: false
+
 # =============================================================================
 # Gateway Lifecycle
 # =============================================================================
@@ -1933,6 +1948,15 @@ telemetry:
 # skin (`curie skin <name>`), so nothing here is a palette; these are the
 # preferences the console itself remembers between runs.
 ui:
+  # What the console calls the agent: the speaker label on its replies, the
+  # title plate and the copied chat. Empty is "Curie". Display only — the
+  # model is not told a new name. Set on the PANEL pane, under NAME.
+  name: ""
+
+  # Models picked on the PANEL pane's MODEL list, newest first, so one you
+  # swapped away from stays listed. Kept by the console; never holds a key.
+  # recent_models: []
+
   # Which of the console's two skins it opens in.
   #   bench   the instrument panel: enamel ground, stencilled labels,
   #           signal-coloured lamps, in whatever `display.skin` says

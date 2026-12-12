@@ -170,6 +170,9 @@ class LoopControlsMixin:
         """
         if self._loop_resume != "due" or self.bridge.busy:
             return
+        # A model swap is moving the agent; the resume waits for it to land.
+        if getattr(self, "_model_switching", ""):
+            return
         self._loop_resume = ""
         if not self._loop_settings.enabled:
             return

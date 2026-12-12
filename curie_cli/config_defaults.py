@@ -391,6 +391,18 @@ DEFAULT_CONFIG = {
         # ``false`` keeps the historical strict-provider behavior (Mistral,
         # Groq, Cerebras reject the field with HTTP 400).
         "reasoning_echo": False,
+        # Preserved thinking, for self-hosted thinking models (vLLM, SGLang,
+        # llama.cpp) whose chat template can keep earlier turns' thinking —
+        # Qwen3.6's `preserve_thinking`. When true, each turn's thinking is
+        # sent back with it as `reasoning_content` and the request asks the
+        # template to keep it (`chat_template_kwargs.preserve_thinking`).
+        # Applies only to a custom endpoint on this machine or the local
+        # network serving a model whose template reads it (Qwen3, GLM,
+        # Gemma 4), or to any custom provider whose `extra_body` already
+        # carries `chat_template_kwargs`; every other route is unaffected.
+        # Off keeps the template's default: only the current turn's thinking.
+        # The bench console's PANEL → THINKING sets it.
+        "preserve_thinking": False,
         # Turn liveness watchdog (#95548): a turn that shows no observable
         # progress (activity-clock idle, never touched by lease renewal) for
         # `timeout_s` seconds is logged loudly, force-interrupted so the UI
@@ -1886,6 +1898,16 @@ DEFAULT_CONFIG = {
     # Colour comes from the active skin (`curie skin`), not from here; these
     # are the console's own preferences, remembered between runs.
     "ui": {
+        # What the console calls the agent: the speaker label on its replies,
+        # the title plate, and the copied chat. Empty is "Curie". Display
+        # only — the agent's own prompt and identity are not changed by it.
+        # Set on the PANEL pane, under NAME.
+        "name": "",
+        # The models picked on the PANEL pane's MODEL list, newest first, so
+        # one swapped away from stays a click away even when it is not a
+        # named provider. Entries are {provider, model, base_url}. Kept to the
+        # last few by the console; credentials are never stored here.
+        "recent_models": [],
         # Which of the console's two skins it opens in.
         #   "bench" — the instrument panel: enamel ground, stencilled labels,
         #             signal-coloured lamps, in whatever `display.skin` says.

@@ -6817,7 +6817,26 @@ This compaction should PRIORITISE preserving all information related to the focu
                 getattr(self, "provider", "") or "",
                 getattr(self, "model", "") or "",
                 getattr(self, "base_url", "") or "",
+                replays_reasoning=self._owner_replays_thinking(),
             )
+        except Exception:
+            return False
+
+    def _owner_replays_thinking(self) -> bool:
+        """Whether the owning agent opted this route into replaying thinking.
+
+        The compressor holds the route but not the agent's opt-ins
+        (``model.reasoning_echo``, preserved thinking), so the agent leaves a
+        probe here — ``replays_thinking_probe``, installed by
+        :func:`agent.agent_init` — and the walks ask it at the moment they
+        run, which is after any switch or fallback has settled. No probe (a
+        compressor built on its own, as tests do) answers no.
+        """
+        probe = getattr(self, "replays_thinking_probe", None)
+        if not callable(probe):
+            return False
+        try:
+            return probe() is True
         except Exception:
             return False
 

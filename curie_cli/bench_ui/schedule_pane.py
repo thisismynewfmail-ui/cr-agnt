@@ -38,7 +38,7 @@ from textual.message import Message
 from textual.widgets import DataTable, Input, Static, TextArea
 
 from agent.loop_detect import DEFAULT_MESSAGE
-from curie_cli.bench_ui import dos, schedule
+from curie_cli.bench_ui import dos, naming, schedule
 from curie_cli.bench_ui.panes import (
     Composer,
     PanelButton,
@@ -387,7 +387,13 @@ class TaskWindow(Vertical):
             )
             return
         palette = _app_palette(self)
-        marks = dos.ENTRY_MARKS if _is_dos(palette) else _BENCH_MARKS
+        # The phosphor's marks sign the agent's replies with its name; the
+        # bench's sign them TASK, which is what this window is showing.
+        marks = (
+            naming.with_name(dos.ENTRY_MARKS, getattr(self.app, "speaker_name", ""))
+            if _is_dos(palette)
+            else _BENCH_MARKS
+        )
         # Loop Detect's resume message is stored as the user's turn, which it
         # is to the model; it is shown as what it was — sent automatically.
         settings = getattr(self.app, "_loop_settings", None)
@@ -486,6 +492,11 @@ class TaskWindow(Vertical):
         self.render_messages(self._shown)
         for widget in self.query(PanelButton):
             widget.refresh()
+
+    def repaint_messages(self) -> None:
+        """Redraw the run's messages as shown — after the agent is renamed."""
+        if self.is_open:
+            self.render_messages(self._shown)
 
     def _maybe(self, selector: str):
         try:

@@ -2295,7 +2295,7 @@ def build_api_kwargs(agent, api_messages: list, tools_for_api: list | None = Non
 
         api_messages = carry_tool_images_for_chat(agent, api_messages)
 
-        return _ct.build_kwargs(
+        return _with_thinking_switches(agent, _wire_reasoning_config, _ct.build_kwargs(
             model=agent.model,
             messages=api_messages,
             tools=tools_for_api,
@@ -2316,7 +2316,7 @@ def build_api_kwargs(agent, api_messages: list, tools_for_api: list | None = Non
             anthropic_max_output=_ant_max,
             supports_reasoning=agent._supports_reasoning_extra_body(),
             qwen_session_metadata=_qwen_meta,
-        )
+        ))
 
     # ── Legacy flag path ────────────────────────────────────────────
     # Reached only when get_provider_profile() returns None — i.e. a
@@ -2331,7 +2331,7 @@ def build_api_kwargs(agent, api_messages: list, tools_for_api: list | None = Non
 
     _msgs_for_chat = carry_tool_images_for_chat(agent, _msgs_for_chat)
 
-    return _ct.build_kwargs(
+    return _with_thinking_switches(agent, _wire_reasoning_config, _ct.build_kwargs(
         model=agent.model,
         messages=_msgs_for_chat,
         tools=tools_for_api,
@@ -2367,8 +2367,28 @@ def build_api_kwargs(agent, api_messages: list, tools_for_api: list | None = Non
         lmstudio_reasoning_options=agent._lmstudio_reasoning_options_cached() if _is_lmstudio else None,
         anthropic_max_output=_ant_max,
         provider_name=agent.provider,
-    )
+    ))
 
+
+def _with_thinking_switches(agent, reasoning_config, api_kwargs: dict) -> dict:
+    """The request, with the chat-template thinking switches its route takes.
+
+    ``enable_thinking`` from the reasoning config the request is built with
+    and ``preserve_thinking`` from ``agent.preserve_thinking``, merged into
+    ``extra_body.chat_template_kwargs`` — only on a self-hosted route whose
+    template reads them (see :mod:`agent.thinking_template`). On every other
+    route the request is returned exactly as built. Never lets a fault here
+    cost the request: the switches are an addition, not a precondition.
+    """
+    try:
+        from agent.thinking_template import agent_thinking_switches, apply_thinking_switches
+
+        switches = agent_thinking_switches(agent, reasoning_config)
+        if switches:
+            apply_thinking_switches(api_kwargs, switches)
+    except Exception:
+        logger.debug("chat-template thinking switches skipped", exc_info=True)
+    return api_kwargs
 
 
 def build_assistant_message(agent, assistant_message, finish_reason: str) -> dict:
@@ -3446,6 +3466,11 @@ def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
 
             if summary_extra_body:
                 summary_kwargs["extra_body"] = summary_extra_body
+            # The summary replays the same messages, preserved thinking and
+            # all, so it carries the same template switches the turn did.
+            summary_kwargs = _with_thinking_switches(
+                agent, agent.reasoning_config, summary_kwargs
+            )
 
             if agent.api_mode == "anthropic_messages":
                 _tsum = agent._get_transport()
@@ -3532,6 +3557,9 @@ def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
                     summary_kwargs["reasoning_effort"] = _lm_reasoning_effort
                 if summary_extra_body:
                     summary_kwargs["extra_body"] = summary_extra_body
+                summary_kwargs = _with_thinking_switches(
+                    agent, agent.reasoning_config, summary_kwargs
+                )
 
                 summary_client = agent._ensure_primary_openai_client(
                     reason="iteration_limit_summary_retry"

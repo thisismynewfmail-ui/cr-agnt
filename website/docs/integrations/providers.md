@@ -1357,6 +1357,8 @@ extra_body:
     enable_thinking: false
 ```
 
+You often do not need to write these by hand. For a self-hosted thinking model — Qwen3 / Qwen3.6, GLM-4.5+, Gemma 4 on a custom endpoint on this machine or the local network — `agent.reasoning_effort` sends `chat_template_kwargs.enable_thinking` for you (`false` for `none`, `true` for a level), and `agent.preserve_thinking: true` sends Qwen3.6's `preserve_thinking: true` along with each earlier turn's thinking as `reasoning_content`, so the template keeps it. Any other custom provider opts in by having `chat_template_kwargs` in its `extra_body` (even `{}`). These are merged into the provider's own `chat_template_kwargs` and win for the keys they own. The bench console sets both on its PANEL pane — see [THINKING](../user-guide/bench-console.md#thinking-reasoning-effort-and-preserved-thinking).
+
 The configured `extra_body` follows the provider everywhere: it is merged at agent construction, **survives every gateway turn** (including turns where `/fast` layers `service_tier`/`speed` overrides on top — those merge over your `extra_body` rather than replacing it), and is **re-derived on `/model` switches** — switching to a named custom provider applies its `extra_body`, and switching away clears it so it never leaks to another provider.
 
 The `curie model` → Custom Endpoint wizard now prompts for the API mode explicitly and persists your answer to `config.yaml` (as `transport` on the provider entry). URL-based auto-detection (e.g. `/anthropic` paths → `anthropic_messages`) still happens as a fallback when the field is left blank.

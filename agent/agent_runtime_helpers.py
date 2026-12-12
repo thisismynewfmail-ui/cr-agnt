@@ -4794,9 +4794,13 @@ def copy_reasoning_content_for_api(agent, source_msg: dict, api_msg: dict) -> No
     this only supplies the agent's cached provider-direction flag.
     """
     from agent.message_sanitization import apply_reasoning_content_policy
+    from agent.thinking_template import agent_replays_reasoning
 
     apply_reasoning_content_policy(
-        source_msg, api_msg, agent._needs_thinking_reasoning_pad()
+        source_msg,
+        api_msg,
+        agent._needs_thinking_reasoning_pad(),
+        replay_reasoning=agent_replays_reasoning(agent),
     )
 
 
@@ -4830,9 +4834,12 @@ def reapply_reasoning_echo_for_provider(agent, api_messages: list) -> int:
     removed.
     """
     from agent.message_sanitization import reapply_reasoning_echo
+    from agent.thinking_template import agent_replays_reasoning
 
     return reapply_reasoning_echo(
-        api_messages, agent._needs_thinking_reasoning_pad()
+        api_messages,
+        agent._needs_thinking_reasoning_pad(),
+        replay_reasoning=agent_replays_reasoning(agent),
     )
 
 

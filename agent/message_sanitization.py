@@ -959,7 +959,12 @@ def needs_reasoning_echo(provider: Any, model: Any, base_url: Any) -> bool:
 
 
 def stale_thinking_reaches_wire(
-    api_mode: Any, provider: Any, model: Any, base_url: Any
+    api_mode: Any,
+    provider: Any,
+    model: Any,
+    base_url: Any,
+    *,
+    replays_reasoning: bool = False,
 ) -> bool:
     """True when stale assistant ``reasoning``/``reasoning_content`` text is
     actually replayed on the wire for the active route.
@@ -978,24 +983,64 @@ def stale_thinking_reaches_wire(
     * chat-completions echo-back families (DeepSeek/Kimi/MiMo thinking
       mode): ``apply_reasoning_content_policy`` replays the stored
       ``reasoning_content`` verbatim on EVERY assistant turn → ``True``.
+    * ``replays_reasoning``: the agent has opted this route into replaying
+      stored thinking — ``agent.preserve_thinking`` on a chat-template route
+      (see :mod:`agent.thinking_template`) or ``model.reasoning_echo`` —
+      so it ships on every assistant turn too → ``True``.
     * everything else: stripped or one-space-padded at send time (#73624)
       → ``False``.
     """
     if (api_mode or "") == "codex_responses":
         return False
+    if replays_reasoning:
+        return True
     return needs_reasoning_echo(provider, model, base_url)
 
 
+def _replayable_reasoning(msg: dict) -> str:
+    """The real thinking a message carries, or "" — never a pad.
+
+    ``reasoning_content`` first (what the provider returned), then the
+    internal ``reasoning`` key. A blank or single-space value is a pad an
+    echo-back provider wrote, not thinking, and is not worth sending.
+    """
+    for key in ("reasoning_content", "reasoning"):
+        value = msg.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return ""
+
+
 def apply_reasoning_content_policy(
-    source_msg: dict, api_msg: dict, needs_thinking_pad: bool
+    source_msg: dict,
+    api_msg: dict,
+    needs_thinking_pad: bool,
+    *,
+    replay_reasoning: bool = False,
 ) -> None:
     """Copy provider-facing reasoning fields onto an API replay message.
 
     ``needs_thinking_pad`` is the require-side flag (see
     ``needs_reasoning_echo`` / the agent's cached
     ``_needs_thinking_reasoning_pad``). Mutates ``api_msg`` in place.
+
+    ``replay_reasoning`` is the opt-in side: a chat-template route with
+    ``agent.preserve_thinking`` on (see :mod:`agent.thinking_template`).
+    There the model's own template decides what to keep, and it can only
+    keep thinking it is sent — so a turn's real thinking goes back as
+    ``reasoning_content``. Unlike the require side nothing is padded: a turn
+    with no thinking goes without the field, because a pad would be rendered
+    by the template as an empty thought.
     """
     if source_msg.get("role") != "assistant":
+        return
+
+    if replay_reasoning and not needs_thinking_pad:
+        replayed = _replayable_reasoning(source_msg)
+        if replayed:
+            api_msg["reasoning_content"] = replayed
+        else:
+            api_msg.pop("reasoning_content", None)
         return
 
     # 1. Explicit reasoning_content already set.
@@ -1077,7 +1122,12 @@ def apply_reasoning_content_policy(
     api_msg.pop("reasoning_content", None)
 
 
-def reapply_reasoning_echo(api_messages: list, needs_thinking_pad: bool) -> int:
+def reapply_reasoning_echo(
+    api_messages: list,
+    needs_thinking_pad: bool,
+    *,
+    replay_reasoning: bool = False,
+) -> int:
     """Re-pad (or strip) assistant turns' reasoning_content for the active provider.
 
     ``api_messages`` is built once, before the retry loop, while the *primary*
@@ -1103,12 +1153,27 @@ def reapply_reasoning_echo(api_messages: list, needs_thinking_pad: bool) -> int:
     fields against the *current* provider.  It is idempotent and safe to call
     every iteration; it covers every fallback path.
 
+    * Staying on (or moving to) a route that replays thinking by opt-in
+      (``replay_reasoning`` — preserved thinking on a chat-template route):
+      real thinking stays, and only a blank pad left over from an echo-back
+      provider is dropped, since the template would render it as an empty
+      thought. The real thinking was put there by
+      ``apply_reasoning_content_policy`` with the same flag.
+
     Returns the number of assistant turns whose reasoning_content was added or
     removed.
     """
     changed = 0
     for api_msg in api_messages:
         if api_msg.get("role") != "assistant":
+            continue
+        if replay_reasoning and not needs_thinking_pad:
+            current = api_msg.get("reasoning_content")
+            if "reasoning_content" in api_msg and not (
+                isinstance(current, str) and current.strip()
+            ):
+                api_msg.pop("reasoning_content", None)
+                changed += 1
             continue
         if needs_thinking_pad:
             if api_msg.get("reasoning_content"):

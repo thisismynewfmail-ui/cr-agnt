@@ -123,9 +123,34 @@ def _agent_stale_thinking_on_wire(agent: Any) -> bool:
             getattr(agent, "provider", "") or "",
             getattr(agent, "model", "") or "",
             getattr(agent, "base_url", "") or "",
+            replays_reasoning=agent_replays_stale_thinking(agent),
         )
     except Exception:
         return True
+
+
+def agent_replays_stale_thinking(agent: Any) -> bool:
+    """Whether the agent opted its route into replaying stored thinking.
+
+    The two opt-ins that make ``apply_reasoning_content_policy`` put old
+    thinking back on the wire for a route the host table does not know:
+    ``model.reasoning_echo`` (the require-side pad, read through the agent's
+    ``_reasoning_echo_opt_in``) and preserved thinking on a chat-template
+    route. The compaction estimators must charge that thinking or they
+    disagree with the request (#84371). A double with neither answers no.
+    """
+    try:
+        opt_in = getattr(agent, "_reasoning_echo_opt_in", None)
+        if callable(opt_in) and opt_in() is True:
+            return True
+    except Exception:
+        pass
+    try:
+        from agent.thinking_template import agent_replays_reasoning
+
+        return bool(agent_replays_reasoning(agent))
+    except Exception:
+        return False
 
 
 def compose_user_api_content(

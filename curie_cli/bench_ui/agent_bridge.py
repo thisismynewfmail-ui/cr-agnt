@@ -57,6 +57,39 @@ class TurnEvent:
     at: float = field(default_factory=time.monotonic)
 
 
+@dataclass(frozen=True)
+class ModelSwitch:
+    """How a PANEL model swap went — see :meth:`AgentBridge.switch_model`.
+
+    ``reason`` is why it did not happen; ``warning`` is what the pipeline
+    had to say about one that did (a model the endpoint does not list, a
+    non-agentic model). ``provider``/``base_url`` are what to write down.
+    """
+
+    ok: bool
+    reason: str = ""
+    warning: str = ""
+    model: str = ""
+    provider: str = ""
+    base_url: str = ""
+    label: str = ""
+    #: The resolved route the agent is moved onto (not written down):
+    #: ``runtime_provider`` is what the provider resolves to (``custom`` for
+    #: any custom endpoint), ``runtime_base_url`` the URL it reaches.
+    runtime_provider: str = ""
+    runtime_base_url: str = ""
+    api_key: Any = ""
+    api_mode: str = ""
+    capabilities: Optional[dict] = None
+
+    def __repr__(self) -> str:  # never print a credential
+        return (
+            f"ModelSwitch(ok={self.ok!r}, reason={self.reason!r}, "
+            f"model={self.model!r}, provider={self.provider!r}, "
+            f"base_url={self.base_url!r}, runtime_provider={self.runtime_provider!r})"
+        )
+
+
 #: Event kinds whose ``text`` is a piece of one running stream, so that two
 #: in a row are the same thing as one with both texts.
 STREAMED_KINDS = frozenset({"delta", "reasoning"})
@@ -323,6 +356,9 @@ class AgentBridge:
         #: Why the last :meth:`rewind` could not rewind the stored copy too,
         #: or "" when it did (or there was none).
         self.last_rewind_note = ""
+        #: Set while :meth:`switch_model` is moving the agent to another
+        #: model, so no turn starts on a client being replaced under it.
+        self._switching = False
 
     # ── Lifecycle ────────────────────────────────────────────────────────
 
@@ -715,6 +751,156 @@ class AgentBridge:
         except Exception:
             pass
 
+    # ── The model, and how it thinks ─────────────────────────────────────
+
+    @property
+    def model(self) -> str:
+        """The model the agent is on, or "" before there is an agent."""
+        agent = self._agent
+        return str(getattr(agent, "model", "") or "") if agent is not None else ""
+
+    def route(self) -> dict:
+        """The facts the THINKING block judges the route by, or ``{}``.
+
+        Read off the live agent — provider, model, URL, API mode and the
+        provider's own request overrides — because those, not the config,
+        are what the next request goes out with.
+        """
+        agent = self._agent
+        if agent is None:
+            return {}
+        return {
+            "provider": str(getattr(agent, "provider", "") or ""),
+            "requested_provider": str(getattr(agent, "requested_provider", "") or ""),
+            "model": str(getattr(agent, "model", "") or ""),
+            "base_url": str(getattr(agent, "base_url", "") or ""),
+            "api_mode": str(getattr(agent, "api_mode", "") or ""),
+            "request_overrides": dict(getattr(agent, "request_overrides", {}) or {}),
+        }
+
+    def apply_thinking(self, config: Any, preserve_thinking: bool) -> None:
+        """Put the THINKING settings on the live agent, from the next request.
+
+        The reasoning level is resolved for *this* agent's model through the
+        same chokepoint the agent was built with
+        (:func:`curie_constants.resolve_reasoning_config`), so a model with
+        its own entry in ``agent.reasoning_overrides`` keeps it. Both are
+        plain attributes the agent reads when it builds each request — the
+        TUI and the gateway set ``reasoning_config`` the same way — so no
+        rebuild, and nothing about the tools or the system prompt changes.
+
+        The agent's ``_primary_runtime`` snapshot is brought into step too:
+        it is what the agent puts back when it returns from a fallback
+        provider, reasoning level included, and a stale one would quietly
+        undo the change the first time a fallback came and went.
+
+        Before the agent exists there is nothing to do: it will be built from
+        config, which already says the same thing.
+        """
+        agent = self._agent
+        if agent is None:
+            return
+        cfg = config if isinstance(config, dict) else {}
+        try:
+            from curie_constants import resolve_reasoning_config
+
+            agent.reasoning_config = resolve_reasoning_config(
+                cfg, str(getattr(agent, "model", "") or "")
+            )
+            primary = getattr(agent, "_primary_runtime", None)
+            if isinstance(primary, dict) and primary.get("model"):
+                resolved = resolve_reasoning_config(cfg, str(primary["model"]))
+                primary["reasoning_config"] = dict(resolved) if resolved else None
+        except Exception:
+            pass
+        try:
+            agent.preserve_thinking = bool(preserve_thinking)
+        except Exception:
+            pass
+
+    def switch_model(self, choice: Any) -> "ModelSwitch":
+        """Move the conversation onto another model, in place. Off the UI thread.
+
+        ``choice`` is a :class:`~curie_cli.bench_ui.model_catalog.ModelChoice`.
+        The route is resolved the way the console builds its agent at
+        start-up (``resolve_runtime_provider``) — or, for an alias, through
+        the ``/model`` pipeline, which owns an alias's own URL and key — and
+        then ``agent.switch_model`` swaps the live agent's client, rolling
+        itself back if the new one will not build. That is the same in-place
+        swap ``/model`` makes on the TUI: the conversation is not touched,
+        the next turn is the same conversation answered by the new model,
+        and the system prompt's model line is rebuilt on that turn.
+
+        Refused while a turn is running: the turn is using the client this
+        would replace. Writing the choice down is the caller's — this only
+        moves the agent, and says what to write (``provider``, ``model``,
+        ``base_url``) in the result.
+        """
+        busy = "a turn is running — the model changes once it is done"
+        if self.busy:
+            return ModelSwitch(False, busy)
+        if not self.ensure_agent():
+            return ModelSwitch(False, self._load_error or "no agent could be built")
+        with self._lock:
+            if self.busy:
+                return ModelSwitch(False, busy)
+            self._switching = True
+            try:
+                return self._switch_locked(choice)
+            finally:
+                self._switching = False
+
+    def _switch_locked(self, choice: Any) -> "ModelSwitch":
+        """:meth:`switch_model`'s work, with the lock held and turns refused."""
+        agent = self._agent
+        try:
+            from curie_cli.bench_ui.model_catalog import switch_request
+            from curie_cli.config import load_config
+
+            config = load_config()
+            request = switch_request(choice)
+            if request.alias:
+                target = _resolve_alias_target(agent, request, config)
+            else:
+                target = _resolve_runtime_target(request)
+        except Exception as exc:  # noqa: BLE001 - surfaced to the user
+            return ModelSwitch(False, _short_reason(exc))
+        if not target.ok:
+            return target
+        try:
+            agent.switch_model(
+                new_model=target.model,
+                new_provider=target.runtime_provider,
+                api_key=target.api_key,
+                base_url=target.runtime_base_url,
+                api_mode=target.api_mode,
+                capabilities=target.capabilities or None,
+            )
+        except Exception as exc:  # noqa: BLE001 - the swap rolled itself back
+            return ModelSwitch(
+                False,
+                f"switching to {target.model} failed ({_short_reason(exc)}); "
+                f"still on {getattr(agent, 'model', '') or 'the previous model'}",
+            )
+        # What a fresh build from the written-down config would hold:
+        # the provider as config names it ("local", not the "custom" it
+        # resolves to), which image routing and key watching read.
+        try:
+            agent.requested_provider = target.provider
+            primary = getattr(agent, "_primary_runtime", None)
+            if isinstance(primary, dict):
+                primary["requested_provider"] = target.provider
+        except Exception:
+            pass
+        return ModelSwitch(
+            True,
+            warning=target.warning,
+            model=target.model,
+            provider=target.provider,
+            base_url=target.base_url,
+            label=target.label or target.provider,
+        )
+
     def interrupt(self) -> bool:
         """Ask a running turn to stop. Returns True if there was one."""
         agent = self._agent
@@ -730,8 +916,9 @@ class AgentBridge:
     # ── Turns ────────────────────────────────────────────────────────────
 
     def submit(self, message: str) -> bool:
-        """Start a turn on a worker thread. False if one is already running."""
-        if self.busy:
+        """Start a turn on a worker thread. False if one is already running,
+        or while :meth:`switch_model` is moving the agent to another model."""
+        if self.busy or self._switching:
             return False
         self._reset_counters()
         self._worker = threading.Thread(
@@ -1333,4 +1520,82 @@ def _configured_toolsets(config: Any) -> "list[str] | None":
     return sorted(enabled) if enabled else None
 
 
-__all__ = ["AgentBridge", "STREAMED_KINDS", "TurnEvent", "coalesce_events"]
+def _resolve_runtime_target(request: Any) -> ModelSwitch:
+    """Where a non-alias row leads, resolved the way ``_build_agent`` does.
+
+    ``resolve_runtime_provider`` with the provider as config names it, the
+    row's own URL and key when it carries them, and the model it is for —
+    so the api_mode follows the model being switched *to*. What it returns
+    is what the agent is moved onto; what the request names is what is
+    written down.
+    """
+    from curie_cli.runtime_provider import resolve_runtime_provider
+
+    runtime = resolve_runtime_provider(
+        requested=request.requested or None,
+        explicit_api_key=request.api_key or None,
+        explicit_base_url=request.base_url or None,
+        target_model=request.model,
+    )
+    runtime = runtime if isinstance(runtime, dict) else {}
+    provider = str(runtime.get("provider") or "").strip()
+    base_url = str(runtime.get("base_url") or "").strip()
+    if not provider:
+        return ModelSwitch(False, f"no provider could be resolved for {request.model}")
+    capabilities = runtime.get("capabilities")
+    return ModelSwitch(
+        True,
+        model=request.model,
+        provider=request.requested or provider,
+        base_url=request.persist_base_url,
+        label=str(runtime.get("requested_provider") or request.requested or provider),
+        runtime_provider=provider,
+        runtime_base_url=base_url,
+        api_key=runtime.get("api_key", ""),
+        api_mode=str(runtime.get("api_mode") or ""),
+        capabilities=dict(capabilities) if isinstance(capabilities, dict) else None,
+    )
+
+
+def _resolve_alias_target(agent: Any, request: Any, config: Any) -> ModelSwitch:
+    """Where an alias row leads, through the ``/model`` pipeline.
+
+    An alias carries its own URL and credential, which the pipeline resolves
+    (and keeps from leaking another provider's key to the alias's host —
+    #83612); the console has no business repeating that. What it lands on
+    is written down as the TUI writes a ``/model --global`` switch.
+    """
+    from curie_cli.config import get_compatible_custom_providers
+    from curie_cli.model_switch import switch_model
+
+    cfg = config if isinstance(config, dict) else {}
+    result = switch_model(
+        raw_input=request.alias,
+        current_provider=str(getattr(agent, "provider", "") or ""),
+        current_model=str(getattr(agent, "model", "") or ""),
+        current_base_url=str(getattr(agent, "base_url", "") or ""),
+        current_api_key=getattr(agent, "api_key", "") or "",
+        is_global=True,
+        explicit_provider="",
+        user_providers=cfg.get("providers"),
+        custom_providers=get_compatible_custom_providers(cfg),
+    )
+    if not result.success:
+        return ModelSwitch(False, result.error_message or f"alias {request.alias} could not be resolved")
+    capabilities = getattr(result, "runtime_capabilities", None)
+    return ModelSwitch(
+        True,
+        warning=result.warning_message or "",
+        model=result.new_model,
+        provider=result.target_provider,
+        base_url=result.base_url or "",
+        label=result.provider_label or result.target_provider,
+        runtime_provider=result.target_provider,
+        runtime_base_url=result.base_url or "",
+        api_key=result.api_key,
+        api_mode=result.api_mode or "",
+        capabilities=dict(capabilities) if isinstance(capabilities, dict) else None,
+    )
+
+
+__all__ = ["AgentBridge", "ModelSwitch", "STREAMED_KINDS", "TurnEvent", "coalesce_events"]

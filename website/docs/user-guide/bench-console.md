@@ -34,7 +34,7 @@ its function key.
 | **LOGBOOK** | `F3` | Past conversations, one area at a time — chats on this machine, Telegram, scheduled runs, and any other platform — most recently active first. Select one to load it onto the bench and carry on in it. |
 | **INSTRUMENTS** | `F4` | Model, provider, base URL, context length, reasoning effort, approvals mode, and where `CURIE_HOME` resolved. |
 | **SUPPLY** | `F5` | Toolsets and their enable state, disabled skills, configured MCP servers. |
-| **PANEL** | `F6` | Settings: the [display mode](#dos-mode), every available skin, the [indicator set](#indicator-sets) the panel draws with, [READING](#reading), [VISION](#vision-direct-images) (DIRECT IMAGES), [LOOP DETECT](#loop-detect-a-reply-that-repeats-itself), [ACCESS](#access-approvals-unlock-and-sudo) (UNLOCK, the sudo password, SUDO UNLOCK), the [resource monitor](#the-resource-monitor) switch and its style, the [voice controls](#voice) and the [chatter](#chatter). |
+| **PANEL** | `F6` | Settings: the [display mode](#dos-mode), the [model](#model-swapping-the-model) that answers, its [thinking](#thinking-reasoning-effort-and-preserved-thinking) (reasoning effort, preserved thinking), the [name](#name-what-the-console-calls-the-agent) the console calls it, every available skin, the [indicator set](#indicator-sets) the panel draws with, [READING](#reading), [VISION](#vision-direct-images) (DIRECT IMAGES), [LOOP DETECT](#loop-detect-a-reply-that-repeats-itself), [ACCESS](#access-approvals-unlock-and-sudo) (UNLOCK, the sudo password, SUDO UNLOCK), the [resource monitor](#the-resource-monitor) switch and its style, the [voice controls](#voice) and the [chatter](#chatter). |
 | **DIAGNOSTICS** | `F9` | Whether `config.yaml` and `SOUL.md` exist and how big they are, the interpreter in use, and any legacy `HERMES_*` variables still set. |
 
 ## Keys
@@ -496,6 +496,96 @@ OpenAI-compatible server, which reads images in user messages but not inside
 tool results, an image a tool returns is carried in a message of its own
 straight after the tool result, so the model still sees it.
 
+## MODEL: swapping the model
+
+The **MODEL** block on the PANEL pane lists the models this install already has
+set up, with the one in force marked `▶`. Select a row (Enter, or click it) to
+move the conversation on the bench onto that model: the next turn is answered
+by it, with the whole conversation so far, and new conversations start on it
+too. Nothing is fetched to build the list, so it fills instantly and an offline
+server cannot stall it.
+
+| FROM | Where it comes from |
+|------|---------------------|
+| in force | `model.default` on `model.provider` (and `model.base_url`) |
+| provider | every model a named provider under `providers:` lists, its default model first (and the legacy `custom_providers:` list) |
+| alias | `model_aliases:` and `model.aliases` |
+| fallback | the `fallback_providers` chain |
+| recent | models picked here before (`ui.recent_models`), so the one you swapped away from — a bare `custom` endpoint that lives only in `model:` included — is a click away |
+
+The choice is written to `config.yaml` exactly as `/model --global` writes it —
+`model.default`, `model.provider`, and `model.base_url` for an endpoint that is
+nothing but a URL (cleared for a provider whose own block supplies one) — with
+comments and the rest of the file left as they were. So the CLI, the TUI and
+the gateway follow it, and a second console window moves its own conversation
+onto the same model once its current turn is over. The route is resolved the
+same way the console builds its agent at start-up, so a swapped agent is the
+agent a fresh start would build; an alias goes through `/model`'s own pipeline,
+which owns an alias's URL and key.
+
+A swap is refused while a turn is running, and while one is under way nothing
+else uses the agent: a message, `Ctrl+G`, `Ctrl+B`, a new or reopened
+conversation each wait for it — a second or so — and say so. **RELOAD** re-reads
+the list after you edit `config.yaml` by hand (showing the pane re-reads it
+too). Add models under `providers:`, or with `curie model`.
+
+## THINKING: reasoning effort and preserved thinking
+
+Two controls on the PANEL pane, under **THINKING**. Both are Curie's own keys —
+the CLI, the TUI, the gateway and scheduled runs read the same ones — and both
+go straight onto the agent on the bench, from its next request: no new
+conversation, no change to the tools or the system prompt.
+
+**EFFORT** — `OFF` `LOW` `HIGH` `XHIGH`, the one in force marked `▶`. Written
+as `agent.reasoning_effort` (`none`, `low`, `high`, `xhigh`). A model with its
+own entry in `agent.reasoning_overrides` is set there instead, since that entry
+is what decides it — the readout says which key holds the level. A level set
+elsewhere (`medium`, `max`) is shown as it is; pressing a button sets one of
+the four.
+
+**PRESERVE** — `agent.preserve_thinking`, off by default. On, each turn's
+thinking is sent back to the model with it, so the model can build on its
+earlier reasoning instead of starting afresh every turn. Off is the model's own
+default: only the current turn's thinking is in its context. Either way the
+thinking is still kept in the logbook and shown in the THINKING folds — the
+switch decides what the *model* is sent.
+
+### How they reach the model
+
+| Route | OFF | LOW / HIGH / XHIGH | PRESERVE on |
+|-------|-----|--------------------|-------------|
+| A self-hosted thinking model — Qwen3 / Qwen3.6, GLM-4.5+, Gemma 4 on a custom endpoint on this machine or the local network (vLLM, SGLang, llama.cpp) | `reasoning_effort: none` and `chat_template_kwargs.enable_thinking: false` | the level as `reasoning_effort`, and `enable_thinking: true` | `chat_template_kwargs.preserve_thinking: true`, and earlier turns' thinking as `reasoning_content` |
+| Any custom provider whose `extra_body` carries `chat_template_kwargs` | the same | the same | the same |
+| Every other provider | the provider's own "thinking off" | the provider's own effort setting, taken down to the nearest level it offers | changes nothing |
+
+Qwen's chat template has only on and off, so on a Qwen model `LOW`, `HIGH` and
+`XHIGH` all turn its thinking on; servers and models that grade thinking use
+the level. The template switches are merged into whatever
+`chat_template_kwargs` the provider's `extra_body` already sets, and win for
+the two keys they own, so an `enable_thinking` written into the provider block
+cannot leave the switch doing nothing. With `agent.reasoning_effort` unset,
+`enable_thinking` is not sent and the server's (or the provider block's)
+default stands.
+
+Preserved thinking makes the conversation longer — thinking counts toward the
+context, and is compacted with everything else when it fills. Turning it on or
+off mid-conversation changes what the earlier turns carry, so a local server
+re-reads the conversation once.
+
+## NAME: what the console calls the agent
+
+The **NAME** block on the PANEL pane: type a name and press Enter (or **SET**).
+The console then signs the agent's replies with it (`▮ JARVIS`), letters it on
+the title plate (`JARVIS AGENT — BENCH TERMINAL`, in either skin, and in a font
+of your own), uses it in a copied chat (`JARVIS: …`) and in the window's title,
+and in the notice that another window changed a setting. The speaker column
+widens to fit a longer name, up to a point; past that the label is cut short
+with an ellipsis. **RESET** puts back `Curie`.
+
+It is saved as `ui.name` (empty means `Curie`) and followed by a second console
+window. Display only: the model is not told a new name, nothing about the
+conversation changes, and the program is still `curie` on the command line.
+
 ## LOOP DETECT: a reply that repeats itself
 
 A model can fall into a loop mid-reply — most often in its thinking — and write
@@ -734,7 +824,7 @@ same numbers — what changes is the glass they are drawn on:
 | Rail | Stencilled switches with glyphs | A numbered menu box: the number is the key that throws it |
 | Key line | `F1 TYPE  F2 BENCH …` | `1TYPE 2BENCH …` — the digit plain, the word on a lit band |
 | Panes | A heading inside the region | A double-line frame with its name set into the top rule |
-| Speakers | `▶ YOU`, `▮ CURIE`, `✗ FAULT` | `► YOU`, `■ CURIE`, `‼ FAULT` — CP437 only |
+| Speakers | `▶ YOU`, `▮ CURIE`, `✗ FAULT` | `► YOU`, `■ CURIE`, `‼ FAULT` — CP437 only (`CURIE` is the agent's [name](#name-what-the-console-calls-the-agent)) |
 | Signals | Signal colours | Intensity and inverse video, because a monochrome tube had nothing else |
 
 ### Its settings

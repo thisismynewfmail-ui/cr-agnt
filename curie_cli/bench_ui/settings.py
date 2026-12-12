@@ -17,13 +17,15 @@ starts with the default set.
 from __future__ import annotations
 
 import io
+import os
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, List
 
 from agent.loop_detect import LoopSettings, read_loop_settings
-from curie_cli.bench_ui import dos
+from curie_cli.bench_ui import dos, naming
+from curie_cli.bench_ui.model_catalog import model_target, read_recent
 from curie_cli.bench_ui.chatter import VOICES as CHATTER_VOICES
 from curie_cli.bench_ui.chatter import ChatterSettings, clamp_setting
 from curie_cli.bench_ui.fonts import DEFAULT_ROWS, FontFace, clamp_rows, resolve_face
@@ -130,6 +132,43 @@ KEY_LOOP_MESSAGE = "ui.loop_detect.message"
 
 KEY_SKIN = "display.skin"
 
+#: What the console calls the agent — see :mod:`curie_cli.bench_ui.naming`.
+#: Display only; empty is the shipped name.
+KEY_NAME = "ui.name"
+
+#: The models picked on the PANEL's MODEL list, newest first — see
+#: :mod:`curie_cli.bench_ui.model_catalog`. ``{provider, model, base_url}``
+#: each; never a credential.
+KEY_RECENT_MODELS = "ui.recent_models"
+
+#: The model every surface builds its agent with. Not ``ui.`` keys: picking a
+#: model on the PANEL is the same act as ``/model --global`` anywhere else,
+#: and is written the same way (see :func:`write_model_target`).
+KEY_MODEL_DEFAULT = "model.default"
+KEY_MODEL_PROVIDER = "model.provider"
+KEY_MODEL_BASE_URL = "model.base_url"
+
+#: Reasoning effort and preserved thinking — the PANEL's THINKING block.
+#: Curie's own ``agent.`` keys, which the CLI, the TUI, the gateway and the
+#: scheduler read too, so a level chosen on the bench is the level everywhere.
+#: A model with its own entry in ``agent.reasoning_overrides`` is set there
+#: instead, since that entry is what decides it (see
+#: :func:`reasoning_write_key`).
+KEY_REASONING_EFFORT = "agent.reasoning_effort"
+KEY_REASONING_OVERRIDES = "agent.reasoning_overrides"
+KEY_PRESERVE_THINKING = "agent.preserve_thinking"
+
+#: The levels the THINKING block offers, as ``agent.reasoning_effort`` spells
+#: them, beside the label each button wears. ``none`` is "off": the spelling
+#: every reader of the key takes as thinking disabled — a quoted ``"off"``
+#: would be read as an unknown level and quietly fall back to the default.
+REASONING_LEVELS = (
+    ("none", "OFF"),
+    ("low", "LOW"),
+    ("high", "HIGH"),
+    ("xhigh", "XHIGH"),
+)
+
 #: TTS keys the console shares with the rest of Curie rather than duplicating.
 #: Picking a voice here is the same act as picking one in ``config.yaml``.
 KEY_TTS_PROVIDER = "tts.provider"
@@ -199,6 +238,20 @@ class BenchSettings:
     chatter: ChatterSettings = ChatterSettings()
     #: Loop Detect's settings, all of ``ui.loop_detect``. On by default.
     loop_detect: LoopSettings = LoopSettings()
+    #: What the console calls the agent, normalised (``ui.name``).
+    name: str = naming.DEFAULT_NAME
+    #: ``agent.preserve_thinking``. Off by default.
+    preserve_thinking: bool = False
+    #: The reasoning level in force for the configured model, as
+    #: :func:`reasoning_level` reads it: ``none``, a level, or "" for unset
+    #: (the provider's own default).
+    reasoning: str = ""
+    #: The configured model, ``(provider, model, base_url)`` — what a new
+    #: conversation is built with, and what another window swapping the
+    #: model changes.
+    model_target: tuple = ("", "", "")
+    #: ``ui.recent_models``.
+    recent_models: tuple = ()
     #: Whether the indicator set differs from the one Curie ships with.
     #:
     #: Deliberately not "is written down in config.yaml": the config layer
@@ -271,6 +324,19 @@ def _config() -> dict:
     return config if isinstance(config, dict) else {}
 
 
+def read_config() -> dict:
+    """The config as every reader here sees it — total, never raises.
+
+    Public for the agent block (:mod:`curie_cli.bench_ui.agent_controls`),
+    which resolves a reasoning level for the model on the bench rather than
+    for the configured one, and lists the configured models.
+    """
+    try:
+        return _config()
+    except Exception:
+        return {}
+
+
 def _dig(config: Any, *path: str) -> Any:
     node: Any = config
     for key in path:
@@ -341,7 +407,53 @@ def read_settings() -> BenchSettings:
         sudo_unlock=_flag(_dig(config, "ui", "sudo_unlock"), default=False),
         chatter=read_chatter(_dig(config, "ui", "chatter")),
         loop_detect=read_loop_settings(_dig(config, "ui", "loop_detect")),
+        name=naming.normalise_name(_dig(config, "ui", "name")),
+        # ``is True``, exactly as the agent reads it (agent_init), so the
+        # switch never shows a state the agent is not in.
+        preserve_thinking=_dig(config, "agent", "preserve_thinking") is True,
+        reasoning=reasoning_level(config),
+        model_target=model_target(config),
+        recent_models=read_recent(_dig(config, "ui", "recent_models")),
     )
+
+
+def reasoning_level(config: Any, model: str = "") -> str:
+    """The reasoning level the agent resolves for ``model``, as one word.
+
+    Through :func:`curie_constants.resolve_reasoning_config` — the one
+    chokepoint every surface resolves it with, per-model override first —
+    so the PANEL shows exactly what the agent will send. ``none`` when
+    thinking is off, the level when one is set, "" when nothing is (the
+    provider's own default). ``model`` defaults to the configured one.
+    """
+    try:
+        from curie_constants import resolve_reasoning_config
+
+        resolved = resolve_reasoning_config(config if isinstance(config, dict) else {}, model)
+    except Exception:
+        return ""
+    if not isinstance(resolved, dict):
+        return ""
+    if resolved.get("enabled") is False:
+        return "none"
+    return str(resolved.get("effort") or "").strip().lower()
+
+
+def reasoning_write_key(config: Any, model: str) -> str:
+    """The ``agent.reasoning_overrides`` key that decides ``model``, or "".
+
+    "" means the global ``agent.reasoning_effort`` decides it, and that is
+    the key the THINKING block writes. A model with an override of its own
+    is written there instead: writing the global key would change nothing
+    the model ever sees.
+    """
+    try:
+        from curie_constants import matching_reasoning_override_key
+
+        overrides = _dig(config, "agent", "reasoning_overrides")
+        return matching_reasoning_override_key(model, overrides) or ""
+    except Exception:
+        return ""
 
 
 def image_mode(value: Any) -> str:
@@ -487,6 +599,74 @@ def write_setting(dotted_key: str, value: Any) -> str:
     return ""
 
 
+def write_model_target(
+    provider: str,
+    model: str,
+    base_url: str = "",
+    recent: "list | None" = None,
+) -> "tuple[str, str]":
+    """Persist the model new conversations start on.
+
+    Returns ``(problem, warning)``: why it could not be saved ("" when it
+    was), and anything the writer had to say about it — the cron-drift
+    warning that unpinned scheduled jobs will now refuse to run, which the
+    console shows rather than loses.
+
+    The same three targeted writes ``/model --global`` makes on the TUI
+    (``tui_gateway.server._persist_model_switch``): ``model.default``,
+    ``model.provider`` and ``model.base_url``, each written in place by the
+    round-trip YAML writer so comments, ordering and every sibling key under
+    ``model:`` survive (#48305). A switch to a provider with no URL of its
+    own clears ``model.base_url`` rather than leaving the previous host
+    there to route the new model at. ``recent``, when given, is written as
+    ``ui.recent_models`` in the same pass, by the same writer — so a model
+    swap leaves the user's comments and ordering exactly as it found them.
+    Output from the writer's cron-drift
+    warning is captured, like :func:`write_setting`'s, because the console
+    is occupying the screen it would print to.
+    """
+    try:
+        from curie_constants import get_curie_home
+        from utils import atomic_roundtrip_yaml_update
+    except Exception as exc:  # noqa: BLE001 - surfaced to the user
+        return f"config unavailable ({type(exc).__name__})", ""
+
+    path = get_curie_home() / "config.yaml"
+    said = io.StringIO()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with redirect_stdout(said), redirect_stderr(said):
+            writes = [
+                (KEY_MODEL_DEFAULT, model),
+                (KEY_MODEL_PROVIDER, provider),
+                (KEY_MODEL_BASE_URL, base_url or None),
+            ]
+            if recent is not None:
+                writes.append((KEY_RECENT_MODELS, [dict(entry) for entry in recent]))
+            for key, value in writes:
+                atomic_roundtrip_yaml_update(path, key, value)
+            try:
+                os.chmod(path, 0o600)
+            except (OSError, NotImplementedError):
+                pass
+            try:
+                from curie_cli.config import (
+                    warn_unpinned_cron_jobs_after_model_config_change,
+                )
+
+                warn_unpinned_cron_jobs_after_model_config_change(
+                    KEY_MODEL_DEFAULT, model
+                )
+                warn_unpinned_cron_jobs_after_model_config_change(
+                    KEY_MODEL_PROVIDER, provider
+                )
+            except Exception:
+                pass
+    except Exception as exc:  # noqa: BLE001 - surfaced to the user
+        return f"could not be saved ({type(exc).__name__}: {exc})", ""
+    return "", " ".join(said.getvalue().split())[:400]
+
+
 # ── Piper voices ─────────────────────────────────────────────────────────
 
 
@@ -546,6 +726,19 @@ def list_piper_voices(settings: BenchSettings | None = None) -> List[PiperVoice]
 __all__ = [
     "BenchSettings",
     "IMAGE_MODES",
+    "KEY_MODEL_BASE_URL",
+    "KEY_MODEL_DEFAULT",
+    "KEY_MODEL_PROVIDER",
+    "KEY_NAME",
+    "KEY_PRESERVE_THINKING",
+    "KEY_REASONING_EFFORT",
+    "KEY_REASONING_OVERRIDES",
+    "KEY_RECENT_MODELS",
+    "REASONING_LEVELS",
+    "read_config",
+    "reasoning_level",
+    "reasoning_write_key",
+    "write_model_target",
     "KEY_IMAGE_INPUT_MODE",
     "image_mode",
     "KEY_CHATTER_BOARD_SPEAKER",
