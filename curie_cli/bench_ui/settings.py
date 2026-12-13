@@ -132,6 +132,11 @@ KEY_LOOP_MESSAGE = "ui.loop_detect.message"
 
 KEY_SKIN = "display.skin"
 
+#: SCHEDULE VIEW: show a scheduled task's run in the chat window, live, when
+#: it starts — see :mod:`curie_cli.bench_ui.schedule_view`. Off by default:
+#: the chat window changing by itself is something a reader asks for.
+KEY_SCHEDULE_VIEW = "ui.schedule_view"
+
 #: What the console calls the agent — see :mod:`curie_cli.bench_ui.naming`.
 #: Display only; empty is the shipped name.
 KEY_NAME = "ui.name"
@@ -252,6 +257,8 @@ class BenchSettings:
     model_target: tuple = ("", "", "")
     #: ``ui.recent_models``.
     recent_models: tuple = ()
+    #: ``ui.schedule_view``. Off by default.
+    schedule_view: bool = False
     #: Whether the indicator set differs from the one Curie ships with.
     #:
     #: Deliberately not "is written down in config.yaml": the config layer
@@ -414,6 +421,7 @@ def read_settings() -> BenchSettings:
         reasoning=reasoning_level(config),
         model_target=model_target(config),
         recent_models=read_recent(_dig(config, "ui", "recent_models")),
+        schedule_view=_flag(_dig(config, "ui", "schedule_view"), default=False),
     )
 
 
@@ -734,6 +742,7 @@ __all__ = [
     "KEY_REASONING_EFFORT",
     "KEY_REASONING_OVERRIDES",
     "KEY_RECENT_MODELS",
+    "KEY_SCHEDULE_VIEW",
     "REASONING_LEVELS",
     "read_config",
     "reasoning_level",

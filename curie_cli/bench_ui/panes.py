@@ -45,6 +45,7 @@ from curie_cli.bench_ui.indicators import (
 )
 from curie_cli.bench_ui.monitor_styles import STYLES as MONITOR_STYLES
 from curie_cli.bench_ui.resources import ResourceMonitor
+from curie_cli.bench_ui.schedule_view import schedule_view_note
 from curie_cli.bench_ui.settings import (
     REASONING_LEVELS,
     list_piper_voices,
@@ -717,7 +718,7 @@ class Fold(Collapsible):
         Both halves have to be pushed, and the marker is the reason. Textual's
         collapsible builds its label from a symbol plus a title, and the title
         is a reactive with a no-change guard — so a mode switch that leaves the
-        wording alone ("Thinking", with no tool calls yet) would swap the
+        wording alone ("WORKING", with no tool calls yet) would swap the
         symbol into the widget and never repaint it. Setting the title keeps
         the widget's own state right for the next collapse; the explicit
         update is what makes the marker appear now.
@@ -2594,8 +2595,17 @@ class PanelPane(VerticalScroll):
     #: sub-settings, and a reader who never turns that mode on would have had
     #: to read past it to find the two settings that apply to them either way.
     READING_ROWS = (
-        ("workings-open", "THINKING", "open the thinking and tool calls by default"),
+        ("workings-open", "WORKING", "open the WORKING folds — thinking, tool calls — by default"),
         ("scrollbars", "SCROLL BARS", "show the chat window's scroll bar"),
+    )
+
+    #: What the chat window shows when a scheduled task starts. A block of
+    #: its own, beside READING: it changes what the window *shows*, but it
+    #: does so by itself, and a switch that moves the reader's view has to
+    #: say so where it is thrown.
+    SCHEDULE_VIEW_ROWS = (
+        ("view-schedule", "SCHEDULE VIEW",
+         "show a scheduled task's run here, live, as it starts"),
     )
 
     #: How the model sees an image — the picture itself in the conversation,
@@ -2635,7 +2645,7 @@ class PanelPane(VerticalScroll):
     CHATTER_ROWS = (
         ("chatter", "CHATTER", "an Animal Crossing–style babble while replies stream"),
         ("chatter-board", "BOARD SPEAKER", "· beep through the PC speaker, not the sound card"),
-        ("chatter-thinking", "THINKING", "· murmur the thinking while its drawer is open"),
+        ("chatter-thinking", "THINKING", "· murmur the thinking while its WORKING fold is open"),
         ("chatter-tools", "TOOLS", "· chirp as tools start and finish"),
     )
 
@@ -2709,6 +2719,12 @@ class PanelPane(VerticalScroll):
             for switch_id, label, blurb in self.READING_ROWS:
                 yield ToggleSwitch(switch_id, label, blurb, id=f"switch-{switch_id}")
         yield Static("", id="reading-note", classes="note")
+
+        yield _head("SCHEDULE VIEW — scheduled runs in the chat window")
+        with Vertical(id="schedule-view-switches"):
+            for switch_id, label, blurb in self.SCHEDULE_VIEW_ROWS:
+                yield ToggleSwitch(switch_id, label, blurb, id=f"switch-{switch_id}")
+        yield Static("", id="schedule-view-note", classes="note")
 
         yield _head("VISION — how the model sees images")
         with Vertical(id="vision-switches"):
@@ -2868,7 +2884,15 @@ class PanelPane(VerticalScroll):
         styles.add_columns("STYLE", "WHAT MOVES WITH WHAT")
         self.reload_monitor_styles()
 
-        self.reload_display()
+        settings = read_settings()
+        self.reload_display(settings)
+        # Drawn now, with the rest of the pane, rather than a frame later
+        # when the console first syncs it: the note is several lines, and
+        # arriving late it would push everything under it down — under a
+        # reader, or a scroll, already aimed at something below.
+        self.refresh_schedule_view(
+            settings.schedule_view, schedule_view_note(settings.schedule_view)
+        )
         self.reload_voices()
         self.refresh_switches()
 
@@ -2953,6 +2977,17 @@ class PanelPane(VerticalScroll):
                 Text("\n".join(f"  {line}" for line in note), style=_palette(self, "dim"))
             )
         except Exception:
+            pass
+
+    def refresh_schedule_view(self, on: bool, note) -> None:
+        """Throw the SCHEDULE VIEW switch to where the console has it."""
+        try:
+            self.query_one("#switch-view-schedule", ToggleSwitch).set_on(on)
+            self.query_one("#schedule-view-note", Static).update(
+                Text("\n".join(f"  {line}" for line in note), style=_palette(self, "dim"))
+            )
+        except Exception:
+            # Asked before the pane has finished mounting.
             pass
 
     def refresh_name_samples(self) -> None:
@@ -3229,7 +3264,7 @@ class PanelPane(VerticalScroll):
         lines = [
             state,
             "Every letter of the answer is a syllable. Thinking (while its "
-            "drawer is open) is lower and breathier, tools are clipped and "
+            "WORKING fold is open) is lower and breathier, tools are clipped and "
             "lower still, code is a quiet typewriter, and errors, slow "
             "providers and compactions each have a sound of their own. "
             "HUSH stops it mid-sentence; so does Ctrl+C.",

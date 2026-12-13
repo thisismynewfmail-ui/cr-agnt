@@ -34,7 +34,7 @@ its function key.
 | **LOGBOOK** | `F3` | Past conversations, one area at a time — chats on this machine, Telegram, scheduled runs, and any other platform — most recently active first. Select one to load it onto the bench and carry on in it. |
 | **INSTRUMENTS** | `F4` | Model, provider, base URL, context length, reasoning effort, approvals mode, and where `CURIE_HOME` resolved. |
 | **SUPPLY** | `F5` | Toolsets and their enable state, disabled skills, configured MCP servers. |
-| **PANEL** | `F6` | Settings: the [display mode](#dos-mode), the [model](#model-swapping-the-model) that answers, its [thinking](#thinking-reasoning-effort-and-preserved-thinking) (reasoning effort, preserved thinking), the [name](#name-what-the-console-calls-the-agent) the console calls it, every available skin, the [indicator set](#indicator-sets) the panel draws with, [READING](#reading), [VISION](#vision-direct-images) (DIRECT IMAGES), [LOOP DETECT](#loop-detect-a-reply-that-repeats-itself), [ACCESS](#access-approvals-unlock-and-sudo) (UNLOCK, the sudo password, SUDO UNLOCK), the [resource monitor](#the-resource-monitor) switch and its style, the [voice controls](#voice) and the [chatter](#chatter). |
+| **PANEL** | `F6` | Settings: the [display mode](#dos-mode), the [model](#model-swapping-the-model) that answers, its [thinking](#thinking-reasoning-effort-and-preserved-thinking) (reasoning effort, preserved thinking), the [name](#name-what-the-console-calls-the-agent) the console calls it, every available skin, the [indicator set](#indicator-sets) the panel draws with, [READING](#reading), [SCHEDULE VIEW](#schedule-view-a-scheduled-run-in-the-chat-window), [VISION](#vision-direct-images) (DIRECT IMAGES), [LOOP DETECT](#loop-detect-a-reply-that-repeats-itself), [ACCESS](#access-approvals-unlock-and-sudo) (UNLOCK, the sudo password, SUDO UNLOCK), the [resource monitor](#the-resource-monitor) switch and its style, the [voice controls](#voice) and the [chatter](#chatter). |
 | **DIAGNOSTICS** | `F9` | Whether `config.yaml` and `SOUL.md` exist and how big they are, the interpreter in use, and any legacy `HERMES_*` variables still set. |
 
 ## Keys
@@ -108,7 +108,7 @@ Each entry shows how many conversations it holds, and the area you chose stays
 chosen while the list refreshes underneath it.
 
 Selecting a row loads that conversation onto the bench: the transcript is
-redrawn — each reply with its [Thinking fold](#thinking-and-tool-calls), the
+redrawn — each reply with its [WORKING fold](#working-thinking-and-tool-calls), the
 thinking and tool calls stored with that turn — and the next turn continues
 it, writing back to the same session. A conversation that has been compressed
 resolves to its live continuation, so you carry on where the work actually is
@@ -250,9 +250,65 @@ a task made in one appears in the other within a couple of seconds, along with
 anything else they share: the skin, the display mode, the indicator set, and
 the logbook.
 
-## Thinking and tool calls
+## SCHEDULE VIEW: a scheduled run in the chat window
 
-A turn's reasoning and its tool calls are collected into a single **Thinking**
+One switch on the PANEL pane, under **SCHEDULE VIEW**, decides what happens on
+screen when a [scheduled task](#schedule) starts while the console is open. It
+is saved to `config.yaml` as `ui.schedule_view`, off by default, and a second
+console open at the same time picks the change up within a couple of seconds.
+
+**Off**, nothing changes: scheduled tasks run in the background, the chat
+window stays on your conversation, and SCHEDULE (`Ctrl+T`) is where you go to
+look at a run.
+
+**On**, a task starting moves the console to BENCH and shows that run in the
+chat window while it happens:
+
+- a heading with the task's name and when the run started;
+- the task's prompt, marked AUTO — it was sent, not typed. The scheduler's own
+  standing instructions to the model are left out; you see the prompt as the
+  task's author wrote it;
+- each step of the run — its thinking and tool calls in a
+  [WORKING](#working-thinking-and-tool-calls) fold — as that step finishes,
+  then the reply;
+- a line saying when the run finished.
+
+If another task starts while one is on screen, the newer run takes the window
+over: it always shows the most recent live run. The runs carry on either way —
+the console only watches them.
+
+The run belongs to the gateway, which is a different process, so the view is
+drawn from what the run writes to its conversation as it goes — checked every
+second, a step at a time, rather than streamed word by word.
+
+Some things to know:
+
+- **Your conversation is not touched.** The agent on the bench stays on your
+  conversation underneath the view. Typing a message — or `Ctrl+G`, `Ctrl+B`,
+  a slash command that answers in the chat window, or turning the switch
+  off — first puts your conversation back on screen, then acts there. A
+  command that only changes a setting (`/skin`, say) leaves the run on
+  screen. `F12`, opening a conversation from the logbook, and `Ctrl+L`
+  replace the view instead, as they would replace your conversation.
+- **It waits for you.** A run that starts while your own reply is still coming
+  (or while a model swap or a new chat is being set up) is shown once that is
+  done, if the run is still going then.
+- **Only runs that start are shown.** A run already going when the console
+  opens is not; neither is one that finished before it could be shown.
+  Turning the switch on while a run is going does show it — that is what the
+  switch was turned on for.
+- **A finished run stays on screen** until you type, start a new chat or open
+  another conversation. To carry on in it, open it from LOGBOOK → Scheduled
+  or the task's [window](#the-task-window).
+- **`Ctrl+C` cannot stop it.** It stops your own turns. While a live run is on
+  screen it says so, and points at the SCHEDULE pane's **STOP**, which does
+  end the run.
+- Tasks only run while the scheduler is running (`curie gateway install`); with
+  no scheduler there is nothing to show.
+
+## WORKING: thinking and tool calls
+
+A turn's reasoning and its tool calls are collected into a single **WORKING**
 fold, shut by default. They are how an answer got made, not the answer, and
 inline they bury the reply under screens of thinking.
 
@@ -272,7 +328,7 @@ Click the fold, or focus it and press Enter, to read the whole run in order,
 reasoning included. Nothing is hidden; it is just not in the way. A turn that
 needed no tools and produced no reasoning leaves no fold behind.
 
-To watch the work rather than the answer, throw **THINKING** on the PANEL pane
+To watch the work rather than the answer, throw **WORKING** on the PANEL pane
 under READING (`ui.workings_open`). Folds then open with the drawer already
 down — the ones already on screen as well as the ones still to come — and any
 fold can still be shut by hand. It is off out of the box, which is the fold's
@@ -469,7 +525,7 @@ the console opens the way you left it.
 
 | Setting | Key | Default | What it does |
 |---------|-----|---------|--------------|
-| Thinking | `ui.workings_open` | off | Open a turn's reasoning and tool calls with the drawer already down |
+| Working | `ui.workings_open` | off | Open a turn's WORKING fold — reasoning and tool calls — with the drawer already down |
 | Scroll bars | `ui.scrollbars` | on | Show the chat window's scroll bar |
 
 Turning the scroll bar off gives its column back to the text and changes
@@ -554,13 +610,13 @@ the four.
 thinking is sent back to the model with it, so the model can build on its
 earlier reasoning instead of starting afresh every turn. Off is the model's own
 default: only the current turn's thinking is in its context. Either way the
-thinking is still kept in the logbook and shown in the THINKING folds — the
+thinking is still kept in the logbook and shown in the WORKING folds — the
 switch decides what the *model* is sent.
 
 Saved thinking survives however the conversation is reached. Open it from the
 logbook, switch to a new chat and back, or close the console and reopen it
 later: with PRESERVE on, the next request carries every earlier turn's thinking
-exactly as the live session would have, and the THINKING folds are redrawn
+exactly as the live session would have, and the WORKING folds are redrawn
 above each reply. A new chat has PRESERVE in force from its first turn — it is
 a setting in `config.yaml`, not something a conversation has to be told.
 Compaction is the one thing that lets old thinking go: the turns it
@@ -728,8 +784,9 @@ displays an invented value — a pane that cannot answer says so instead.
 
 **STATE** — what the console is doing, named, and drawn as a moving figure.
 A turn spends most of its time in one of four states that look identical from
-the outside unless each is reported separately: waiting on the provider,
-reasoning, running a tool, and writing the answer. Two more are events rather
+the outside unless each is reported separately: waiting on the provider
+(`WAITING`), reasoning (`WORKING`), running a tool (`TOOL`), and writing the
+answer (`ANSWERING`). Two more are events rather
 than conditions and borrow the instrument for a moment before giving it back —
 a write to the record (a session being named, a conversation compressed) and a
 fault. Which figures it draws depends on the [indicator set](#indicator-sets).
@@ -1020,7 +1077,7 @@ Everything around the answer gets its own, lower version of the voice:
 | What is happening | How it sounds |
 |-------------------|---------------|
 | The answer | The voice itself |
-| Thinking, while its drawer is open | Lower, softer, breathier and slower — a murmur |
+| Thinking, while its WORKING fold is open | Lower, softer, breathier and slower — a murmur |
 | A tool being called | Lower and clipped, reading out a few letters of the tool's name |
 | A tool call still being written — a long `write_file` | The same tool voice, reading the tool's name and talking on until the call starts running (a quick call, like a terminal command, is done before it starts) |
 | A tool finishing | Two quick falling blips |
@@ -1039,7 +1096,7 @@ under `ui.chatter`:
 |---------|-----|---------|--------------|
 | CHATTER | `ui.chatter.enabled` | off | The voice itself |
 | BOARD SPEAKER | `ui.chatter.board_speaker` | off | Beep through the PC speaker instead of the sound card |
-| THINKING | `ui.chatter.thinking` | on | Murmur the thinking while its drawer is open |
+| THINKING | `ui.chatter.thinking` | on | Murmur the thinking while its WORKING fold is open |
 | TOOLS | `ui.chatter.tools` | on | Chirp as tools start and finish |
 | Voice table | `ui.chatter.voice` | `sweet` | `sweet`, `peppy`, `sleepy`, `gruff`, `snooty` or `chip` — selecting one plays it |
 | TONE ◄ ► | `ui.chatter.pitch` | 0 | Semitones up or down from the voice, −12 to +12 |

@@ -93,7 +93,9 @@ STATE_LABELS: Dict[str, str] = {
     IDLE: "IDLE",
     READY: "READY",
     WAITING: "WAITING",
-    THINKING: "THINKING",
+    # The model at work on its answer — the same word the fold above the
+    # reply is headed with, so the instrument and the transcript agree.
+    THINKING: "WORKING",
     TOOL: "TOOL",
     STREAMING: "ANSWERING",
     SAVING: "RECORDING",

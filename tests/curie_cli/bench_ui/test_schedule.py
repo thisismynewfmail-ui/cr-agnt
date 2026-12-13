@@ -500,6 +500,37 @@ def test_the_running_count_is_right_from_another_pane(monkeypatch):
     _run(scenario())
 
 
+def test_the_running_count_is_read_from_the_real_ledger():
+    """No stand-in for the ledger: an attempt the gateway records is seen.
+
+    The tests above replace ``_running_ids``; this one writes the execution
+    ledger the way the scheduler does and asks the console. It used to call
+    the ledger with a keyword it does not take, swallow the TypeError, and
+    report nothing running — ever.
+    """
+    from cron.executions import (
+        create_execution,
+        finish_execution,
+        mark_execution_running,
+    )
+
+    task = _make_task()
+    other = _make_task("Nightly digest")
+    assert schedule.running_count() == 0
+
+    started = create_execution(task.id, source="builtin")
+    mark_execution_running(started["id"])
+    create_execution(other.id, source="builtin")  # claimed, not yet running
+    assert schedule._running_ids() == {task.id, other.id}
+    assert schedule.running_count() == 2
+    tasks, problem = schedule.list_tasks()
+    assert not problem
+    assert {t.id for t in tasks if t.running} == {task.id, other.id}
+
+    finish_execution(started["id"], success=True)
+    assert schedule._running_ids() == {other.id}
+
+
 def test_a_running_task_shows_on_the_rail_and_the_key_bar(monkeypatch):
     """The one thing this pane has to say from outside itself.
 

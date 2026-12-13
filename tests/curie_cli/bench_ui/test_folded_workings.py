@@ -20,6 +20,7 @@ pytest.importorskip("textual")
 
 from curie_cli.bench_ui.agent_bridge import TurnEvent  # noqa: E402
 from curie_cli.bench_ui.app import BenchConsole  # noqa: E402
+from curie_cli.bench_ui.dos import FOLD_WORD  # noqa: E402
 from curie_cli.bench_ui.panes import Fold  # noqa: E402
 
 from tests.curie_cli.bench_ui.test_console import (  # noqa: E402
@@ -83,7 +84,37 @@ def test_the_collapsed_heading_says_how_much_work_not_what_it_said():
 
             # The whole heading, exactly. A count of tool calls and nothing
             # else — no reasoning text, no measurement of it, no preview.
-            assert str(app.query_one(Fold).title) == "Thinking · 1 tool call"
+            assert str(app.query_one(Fold).title) == f"{FOLD_WORD} · 1 tool call"
+    _run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["bench", "dos"])
+def test_the_model_at_work_reads_WORKING_on_the_fold_and_the_state_readout(mode):
+    """The word the console uses while the model works is WORKING, not Thinking."""
+    from curie_cli.bench_ui.indicators import STATE_LABELS, THINKING
+
+    assert FOLD_WORD == "WORKING"
+    assert STATE_LABELS[THINKING] == "WORKING"
+
+    async def scenario():
+        app = BenchConsole(bridge=_StubBridge())
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            if mode == "dos":
+                app.run_keyline_action("dos-mode")
+                await pilot.pause()
+            # While reasoning streams, the STATE readout says WORKING.
+            _feed(app, TurnEvent("reasoning", REASONING))
+            await pilot.pause()
+            assert app.query_one("#activity")._state == THINKING
+            assert "WORKING" in str(app.query_one("#activity").render())
+            assert str(app.query_one(Fold).title) == "WORKING"
+            # And the fold keeps the word once it is counting tool calls.
+            _feed(app, TurnEvent("tool", "read_file"))
+            await pilot.pause()
+            heading = str(app.query_one(Fold).title)
+            assert heading.startswith("WORKING") and "Thinking" not in heading
+
     _run(scenario())
 
 
@@ -95,7 +126,7 @@ def test_a_turn_that_only_thinks_gets_a_bare_heading():
             await pilot.pause()
             _feed(app, TurnEvent("reasoning", REASONING))
             await pilot.pause()
-            assert str(app.query_one(Fold).title) == "Thinking"
+            assert str(app.query_one(Fold).title) == FOLD_WORD
     _run(scenario())
 
 

@@ -905,8 +905,9 @@ def preview(
 
 #: The word on a turn's fold — its reasoning and tool calls, and the pen that
 #: runs at the end of the line while they do. Both modes letter it the same,
-#: because it names what the reader is watching happen.
-FOLD_WORD = "Thinking"
+#: because it names what the reader is watching happen: the model at work —
+#: thinking and calling tools alike, which is why it is not "Thinking".
+FOLD_WORD = "WORKING"
 
 
 def fold_title(tools: int) -> str:
