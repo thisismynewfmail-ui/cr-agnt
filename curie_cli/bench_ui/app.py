@@ -81,6 +81,7 @@ from curie_cli.bench_ui.panes import (
     SupplyPane,
     _plural,
 )
+from curie_cli.bench_ui.schedule_view import ScheduleViewMixin
 from curie_cli.bench_ui.schedule_pane import (
     TABLE_COMPACT_AT,
     PreviewComposer,
@@ -443,6 +444,7 @@ class BenchConsole(
     ChatterControlsMixin,
     LoopControlsMixin,
     AgentControlsMixin,
+    ScheduleViewMixin,
     App,
 ):
     """``curie ui`` — the bench console."""
@@ -618,6 +620,9 @@ class BenchConsole(
         # :mod:`curie_cli.bench_ui.agent_controls`.
         self._agent_controls_init(settings)
         self.title = naming.app_title(self.speaker_name)
+        # SCHEDULE VIEW — a scheduled run, live, in the chat window. See
+        # :mod:`curie_cli.bench_ui.schedule_view`.
+        self._schedule_view_init(settings)
         #: The lettering, as stored, and how tall the plate it letters is.
         self._typeface = settings.typeface
         self._typeface_rows = settings.typeface_rows
@@ -683,6 +688,10 @@ class BenchConsole(
         renderables so a skin change can re-render them — see
         :meth:`BenchPane.restyle`.
         """
+        # Whatever the console writes belongs to the reader's own
+        # conversation, so a scheduled run on screen gives the window back.
+        if self._following is not None:
+            self._end_following(restore=True)
         pane = self._bench()
         if pane is not None:
             pane.write(kind, text)
@@ -910,6 +919,7 @@ class BenchConsole(
         if bench is not None:
             bench.set_name(self.speaker_name)
         self.call_after_refresh(self._sync_agent_panel)
+        self.call_after_refresh(self._sync_schedule_view_panel)
         self.call_after_refresh(self._sync_access_switches)
         self.call_after_refresh(self._sync_chatter_panel)
         self.call_after_refresh(self._sync_loop_panel)
@@ -1077,7 +1087,8 @@ class BenchConsole(
             if not self._stop_turn():
                 self._notify_panel(
                     "Stopped — Loop Detect will not send it on."
-                    if cancelled else "Nothing is running."
+                    if cancelled
+                    else self._following_stop_note() or "Nothing is running."
                 )
             elif cancelled:
                 self._notify_panel("Stopping — Loop Detect will not send it on.")
@@ -1098,6 +1109,7 @@ class BenchConsole(
         elif action == "copy":
             self._copy_chat()
         elif action == "clear":
+            self._end_following(restore=False)
             pane = self._bench()
             if pane is not None:
                 pane.clear_transcript()
@@ -1169,6 +1181,8 @@ class BenchConsole(
             self._step_plate_rows(-1)
         elif action == "typeface-rescan":
             self._rescan_fonts()
+        elif action == "view-schedule":
+            self._toggle_schedule_view()
         elif action.startswith("schedule-"):
             self._schedule_keyline_action(action)
         elif action == "chatter" or action.startswith("chatter-"):
@@ -1652,6 +1666,9 @@ class BenchConsole(
             # right while the reader is looking at a different pane, and it
             # costs one query against the execution ledger.
             self._refresh_task_badge(pane)
+            # SCHEDULE VIEW: a run starting, and the one on screen, wherever
+            # the reader is — the view is what brings them to it.
+            self._schedule_view_tick()
             # A turn taken in the task window belongs to this process, so its
             # events are drained wherever the reader happens to be — otherwise
             # switching panes mid-reply leaves the window saying it is waiting
@@ -2017,6 +2034,7 @@ class BenchConsole(
         moved.extend(self._chatter_adopt(settings.chatter))
         moved.extend(self._loop_adopt(settings.loop_detect))
         moved.extend(self._agent_adopt(settings))
+        moved.extend(self._schedule_view_adopt(settings.schedule_view))
 
         # The skin belongs to the CLI and the TUI as much as to this console,
         # so it is put back into the skin engine rather than merely noted:
@@ -2103,6 +2121,7 @@ class BenchConsole(
             preserve_thinking=self._preserve_thinking,
             reasoning=self._reasoning_level,
             model_target=tuple(self._model_target_seen),
+            schedule_view=self._schedule_view,
         )
 
     def _apply_frames(self) -> None:
@@ -2297,11 +2316,11 @@ class BenchConsole(
         self._sync_reading_switches()
         self._notify_panel(
             (
-                "Thinking open — the reasoning and tool calls behind an "
+                "WORKING open — the reasoning and tool calls behind an "
                 "answer are shown as they happen, and the fold's heading "
                 "still shuts them."
                 if self._workings_open
-                else "Thinking shut — the fold's heading says work is "
+                else "WORKING shut — the fold's heading says work is "
                 "running and how much of it there was; opening it shows the "
                 "whole run."
             )
@@ -2603,6 +2622,9 @@ class BenchConsole(
             return
         if self._model_change_blocks("ask again"):
             return
+        # The exchange to ask again is the reader's, so their conversation
+        # comes back on screen before one is taken out of it.
+        self._end_following(restore=True)
         prompt = self._take_back_last_exchange()
         if not prompt:
             self._notify_panel("Nothing to send again — no request yet.")
@@ -2628,6 +2650,7 @@ class BenchConsole(
             return
         if self._model_change_blocks("go back"):
             return
+        self._end_following(restore=True)
         prompt = self._take_back_last_exchange()
         if prompt is None:
             self._notify_panel("Nothing to take back — the bench is clear.")
@@ -2839,7 +2862,11 @@ class BenchConsole(
         ``kind`` is the entry it is written as: ``user`` for everything the
         reader sends, ``auto`` for the message Loop Detect sends on their
         behalf — the same turn either way, so the panel runs exactly the same.
+
+        A scheduled run on screen (SCHEDULE VIEW) gives the window back to the
+        reader's own conversation first — the turn is sent there.
         """
+        self._end_following(restore=True)
         self._write(kind, shown if shown and shown.strip() else message)
 
         if not self.bridge.submit(message):
@@ -3802,6 +3829,11 @@ class BenchConsole(
             return
         if self._model_change_blocks("open it"):
             return
+        # A scheduled run on screen gives way: the reader's conversation is
+        # put back until the one being opened replaces it (and stays, if it
+        # cannot be opened).
+        self._end_following(restore=True)
+        self._bench_rebuilding = True
         # Reading the transcript and rebuilding the agent both touch the
         # database and the provider resolver, so they go on a worker; the
         # console stays responsive and says what it is doing meanwhile.
@@ -3828,6 +3860,8 @@ class BenchConsole(
             return
         if self._model_change_blocks("start a new conversation"):
             return
+        self._end_following(restore=False)
+        self._bench_rebuilding = True
         self._loop_forget()
         pane = self._bench()
         if pane is not None:
@@ -3843,6 +3877,7 @@ class BenchConsole(
         self.call_from_thread(self._new_session_ready, ok)
 
     def _new_session_ready(self, ok: bool) -> None:
+        self._bench_rebuilding = False
         if not ok:
             self._notify_panel(
                 "Could not start a new conversation"
@@ -3886,6 +3921,7 @@ class BenchConsole(
             return
         if self._model_change_blocks("copy it"):
             return
+        self._end_following(restore=True)
         if self._duplicating:
             self._notify_panel("Already copying a conversation — one moment.")
             return
@@ -3950,6 +3986,7 @@ class BenchConsole(
         self.call_from_thread(self._session_loaded, session_id, history)
 
     def _session_loaded(self, session_id: str, history: "list[dict] | None") -> None:
+        self._bench_rebuilding = False
         if history is None:
             self._notify_panel(
                 f"Could not open {session_id}"
@@ -3973,8 +4010,8 @@ class BenchConsole(
 
         What was said, and how it was arrived at: every request and reply,
         and above each reply the thinking and the tool calls stored with the
-        turn, back in a THINKING fold exactly where the live turn drew one —
-        shut or open as the THINKING switch says. The store keeps a turn's
+        turn, back in a WORKING fold exactly where the live turn drew one —
+        shut or open as the WORKING switch says. The store keeps a turn's
         thinking (``reasoning`` / ``reasoning_content``) with it, so it comes
         back however the conversation is reached: picked in the logbook,
         switched back to, reopened after the console was closed, or
@@ -3983,13 +4020,35 @@ class BenchConsole(
         compaction markers and tool results are not conversation and are
         left out, as they are live.
         """
+        pane = self._bench()
+        if pane is None:
+            return
+        shown = self._replay_messages(history)
+        # A conversation that ends on workings — a tool call with no reply
+        # yet — closes that block the way a finished turn does.
+        pane.end_turn()
+        if not shown:
+            pane.write(
+                "note", "  This conversation has no stored messages to show."
+            )
+
+    def _replay_messages(self, messages: "list[dict]", asks: str = "user") -> int:
+        """Draw stored messages onto the end of the transcript; how many showed.
+
+        :meth:`_replay`'s drawing, without closing anything at the end — so a
+        conversation still being written (SCHEDULE VIEW's run) can be drawn a
+        piece at a time, a step's workings landing in the block the step
+        before it opened, as they did live. ``asks`` is the entry a request
+        is drawn as: ``user`` for the reader's own, ``auto`` for a scheduled
+        task's prompt, which was sent rather than typed.
+        """
         from curie_cli.bench_ui.panes import called_tools, stored_thinking
 
         pane = self._bench()
         if pane is None:
-            return
+            return 0
         shown = 0
-        for message in history:
+        for message in messages:
             if not isinstance(message, dict):
                 continue
             role = str(message.get("role") or "")
@@ -4008,9 +4067,8 @@ class BenchConsole(
                 typed = _as_typed(text).strip()
                 # Loop Detect's message is stored as the user's turn, which
                 # it is to the model; it comes back as what it was — AUTO.
-                pane.write(
-                    "auto" if typed == self._loop_settings.message else "user", typed
-                )
+                kind = "auto" if typed == self._loop_settings.message else asks
+                pane.write(kind, typed)
                 shown += 1
             elif role == "assistant":
                 thought = stored_thinking(message)
@@ -4021,13 +4079,7 @@ class BenchConsole(
                 if text.strip():
                     pane.write("reply", text.strip())
                     shown += 1
-        # A conversation that ends on workings — a tool call with no reply
-        # yet — closes that block the way a finished turn does.
-        pane.end_turn()
-        if not shown:
-            pane.write(
-                "note", "  This conversation has no stored messages to show."
-            )
+        return shown
 
     def _reload_logbook(self, mark: str | None = None) -> None:
         """Re-read the logbook table, keeping the bench's row flagged.
@@ -4200,11 +4252,12 @@ class BenchConsole(
             ("Shift+F8", "open or fold the resource monitor under the elapsed tape"),
             ("F10", "show or hide the title plate and the key line"),
             ("F6 → DISPLAY", "re-skin as a DOS phosphor terminal"),
-            ("F6 → READING", "open the thinking by default; the scroll bar"),
+            ("F6 → READING", "open the WORKING folds by default; the scroll bar"),
             ("F6 → VISION", "send images straight to the model, or have them described"),
             ("F6 → MODEL", "move this conversation onto another configured model"),
             ("F6 → THINKING", "reasoning effort OFF/LOW/HIGH/XHIGH; keep earlier thinking"),
             ("F6 → NAME", "what the console calls the agent"),
+            ("F6 → SCHEDULE VIEW", "show a scheduled task's run here, live, as it starts"),
             ("F6 → FONT", "letter the title plate with a font of your own"),
             ("Ctrl+G", "ask the last request again, without the old answer"),
             ("Ctrl+B", "take back one message, into the composer"),
@@ -4260,7 +4313,7 @@ class BenchConsole(
         self._write(
             "note",
             "  The instrument stack: STATE names what the console is doing "
-            "and draws it as a moving figure — waiting, thinking, a tool, an "
+            "and draws it as a moving figure — waiting, working, a tool, an "
             "answer, a write to the record — in whichever indicator set is "
             "chosen on PANEL. OUTPUT traces those apart by channel: the "
             "answer, reasoning, and tool calls.",

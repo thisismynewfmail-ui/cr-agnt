@@ -39,6 +39,27 @@ def test_execution_transitions_are_durable(monkeypatch, tmp_path):
     assert persisted == [completed]
 
 
+def test_executions_can_be_listed_by_state(monkeypatch, tmp_path):
+    """What another process asks to learn what is executing right now."""
+    executions = _point_ledger(monkeypatch, tmp_path)
+
+    running = executions.create_execution("job-run", source="builtin")
+    executions.mark_execution_running(running["id"])
+    claimed = executions.create_execution("job-claim", source="builtin")
+    done = executions.create_execution("job-done", source="builtin")
+    executions.mark_execution_running(done["id"])
+    executions.finish_execution(done["id"], success=True)
+
+    assert [r["job_id"] for r in executions.list_executions(status="running")] == ["job-run"]
+    assert [r["job_id"] for r in executions.list_executions(status="claimed")] == ["job-claim"]
+    assert [r["id"] for r in executions.list_executions(status="completed")] == [done["id"]]
+    # Unfiltered, as before: every attempt, newest first.
+    assert {r["id"] for r in executions.list_executions()} == {
+        running["id"], claimed["id"], done["id"],
+    }
+    assert executions.list_executions(job_id="job-run", status="claimed") == []
+
+
 def test_execution_ledger_follows_the_current_profile_home(monkeypatch, tmp_path):
     import cron.executions as executions
 

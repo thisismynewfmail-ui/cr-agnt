@@ -151,9 +151,13 @@ def test_the_panel_has_a_loop_detect_switch_on_by_default_and_it_saves():
     async def scenario():
         app = BenchConsole(bridge=_StubBridge())
         async with app.run_test(size=(132, 50)) as pilot:
-            await pilot.pause()
+            await _settle(pilot)
             app.show_pane("panel")
-            await pilot.pause()
+            # Settled before aiming: the pane's scroll bar arrives a frame
+            # after it is first shown, everything above the switch rewraps
+            # a little narrower, and a scroll worked out before that lands
+            # the switch just under the bottom edge.
+            await _settle(pilot)
             switch = app.query_one("#switch-loop-detect", ToggleSwitch)
             assert switch.is_on is True
             switch.scroll_visible(animate=False)

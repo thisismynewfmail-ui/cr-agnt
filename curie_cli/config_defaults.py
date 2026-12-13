@@ -1908,6 +1908,10 @@ DEFAULT_CONFIG = {
         # named provider. Entries are {provider, model, base_url}. Kept to the
         # last few by the console; credentials are never stored here.
         "recent_models": [],
+        # SCHEDULE VIEW: when a scheduled task starts, show its run in the
+        # chat window, live — the newest run if several start. Off, they run
+        # in the background as always. Set on the PANEL pane.
+        "schedule_view": False,
         # Which of the console's two skins it opens in.
         #   "bench" — the instrument panel: enamel ground, stencilled labels,
         #             signal-coloured lamps, in whatever `display.skin` says.

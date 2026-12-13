@@ -783,6 +783,17 @@ Collapsible > Contents {
     margin-bottom: 1;
 }
 
+/* ── The schedule-view block ───────────────────────────────────────── */
+
+#schedule-view-switches {
+    height: auto;
+}
+
+#schedule-view-note {
+    height: auto;
+    margin-bottom: 1;
+}
+
 /* ── The vision block ──────────────────────────────────────────────── */
 
 #vision-switches {

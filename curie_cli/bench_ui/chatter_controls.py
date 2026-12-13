@@ -136,7 +136,7 @@ class ChatterControlsMixin:
             )
         if before.thinking != after.thinking:
             return (
-                "The thinking is murmured while its drawer is open."
+                "The thinking is murmured while its WORKING fold is open."
                 if after.thinking
                 else "The thinking is left silent."
             )

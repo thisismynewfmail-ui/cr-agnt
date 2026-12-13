@@ -242,13 +242,23 @@ def recover_interrupted_executions() -> int:
 def list_executions(
     *, job_id: Optional[str] = None, limit: int = 50,
     before_claimed_at: Optional[str] = None,
+    status: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """Return indexed, newest-first execution history with cursor pagination."""
+    """Return indexed, newest-first execution history with cursor pagination.
+
+    ``status`` narrows it to attempts in one state — ``running`` and
+    ``claimed`` are how a reader in another process (the bench console's
+    SCHEDULE pane) learns what is executing right now — through the
+    ``(status, claimed_at)`` index.
+    """
     clauses: List[str] = []
     params: List[Any] = []
     if job_id is not None:
         clauses.append("job_id=?")
         params.append(str(job_id))
+    if status is not None:
+        clauses.append("status=?")
+        params.append(str(status))
     if before_claimed_at is not None:
         clauses.append("claimed_at < ?")
         params.append(str(before_claimed_at))
