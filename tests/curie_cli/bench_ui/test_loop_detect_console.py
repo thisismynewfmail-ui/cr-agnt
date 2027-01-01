@@ -26,7 +26,7 @@ pytest.importorskip("textual")
 
 from curie_cli.bench_ui.agent_bridge import AgentBridge, TurnEvent  # noqa: E402
 from curie_cli.bench_ui.app import BenchConsole  # noqa: E402
-from agent.loop_detect import DEFAULT_MESSAGE  # noqa: E402
+from agent.loop_detect import DEFAULT_MESSAGE, DEFAULT_NUMBER_MESSAGE  # noqa: E402
 from curie_cli.bench_ui.panes import PanelPane, ToggleSwitch  # noqa: E402
 from curie_cli.bench_ui.settings import read_settings, write_setting  # noqa: E402
 
@@ -64,10 +64,12 @@ class _LoopingAgent:
     ``plan`` says, call by call, whether that turn loops. A looping turn
     writes :data:`PARAGRAPH` over and over and checks the interrupt between
     paragraphs, as the real agent checks it between streamed chunks; left
-    alone it gives up after ``cap`` paragraphs.
+    alone it gives up after ``cap`` paragraphs. ``says`` replaces what it is
+    stuck on: the text of its ``n``-th piece.
     """
 
-    def __init__(self, plan=(True, False), cap: int = 40) -> None:
+    def __init__(self, plan=(True, False), cap: int = 40, says=None) -> None:
+        self.says = says or (lambda n: PARAGRAPH + "\n\n")
         self.plan = list(plan)
         self.cap = cap
         self._interrupt_requested = False
@@ -109,7 +111,7 @@ class _LoopingAgent:
                     "messages": history,
                     "interrupted": True,
                 }
-            self.reasoning_callback(PARAGRAPH + "\n\n")
+            self.reasoning_callback(self.says(count))
             time.sleep(0.02)
         self.interrupted.append(False)
         self.paragraphs.append(self.cap)
@@ -734,5 +736,204 @@ def test_the_task_window_shows_the_resume_as_auto():
             lines = [str(w.render()) for w in window.query(".preview-entry")]
             assert lines[0].startswith("▶ YOU") and lines[1].startswith("▶ AUTO")
             assert lines[2].startswith("▮ TASK")
+
+    _run(scenario())
+
+
+# ── NUMBER LEAKS ─────────────────────────────────────────────────────────
+
+
+def _counting(piece: int) -> str:
+    """Twenty more numbers of a count that goes up by fourteen."""
+    return "".join(f"{218 + 14 * n}, " for n in range(piece * 20, piece * 20 + 20))
+
+
+def test_the_panel_has_the_number_leak_controls_and_they_save():
+    async def scenario():
+        app = BenchConsole(bridge=_StubBridge())
+        async with app.run_test(size=(132, 50)) as pilot:
+            await _settle(pilot)
+            app.show_pane("panel")
+            await _settle(pilot)
+            switch = app.query_one("#switch-loop-number-leaks", ToggleSwitch)
+            uneven = app.query_one("#switch-loop-any-step", ToggleSwitch)
+            assert switch.is_on is True and uneven.is_on is False
+            switch.scroll_visible(animate=False)
+            await _settle(pilot)
+            await pilot.click("#switch-loop-number-leaks")
+            await _settle(pilot)
+            assert switch.is_on is False
+            assert read_settings().loop_detect.number_leaks is False
+            # Its own switch: the loop half is as it was.
+            assert read_settings().loop_detect.enabled is True
+            assert "NUMBER LEAKS is off" in str(app.query_one("#loop-note").render())
+            app.run_keyline_action("loop-number-leaks")
+            app.run_keyline_action("loop-any-step")
+            app.run_keyline_action("loop-numbers-up")
+            await _settle(pilot)
+            saved = read_settings().loop_detect
+            assert (saved.number_leaks, saved.any_step, saved.max_numbers) == (True, True, 325)
+            assert uneven.is_on is True
+            assert str(app.query_one("#loop-numbers-readout").render()).strip().startswith("325 ·")
+            counter = app._loop_watch.numbers["thinking"]
+            assert (counter.limit, counter.any_step) == (325, True)
+            assert app._task_loop_watch.numbers["answer"].limit == 325
+
+    _run(scenario())
+
+
+def test_a_number_leak_is_stopped_and_the_model_is_told_to_stop_counting():
+    async def scenario():
+        agent = _LoopingAgent(plan=(True, False), cap=200, says=_counting)
+        app = BenchConsole(bridge=_LoopBridge(agent))
+        async with app.run_test(size=(132, 50)) as pilot:
+            await pilot.pause()
+            app._send("where were the adult() calls")
+            await _until(pilot, lambda: len(agent.calls) == 2 and not app.bridge.busy
+                         and app._activity == "ready")
+            assert agent.interrupted[0] is True
+            assert agent.paragraphs[0] < agent.cap
+            assert agent.alive_at_call[1] == 1
+            assert agent.calls == ["where were the adult() calls", DEFAULT_NUMBER_MESSAGE]
+            assert [k for k, _t in _entries(app)] == ["user", "fold", "loop", "auto", "reply"]
+            said = _entries(app, "loop")[0][1]
+            assert said.startswith("The model counted through 301 numbers in the thinking")
+            assert "told to stop counting" in said
+            assert "218, 232, 246 …" in said
+            assert _entries(app, "auto") == [("auto", DEFAULT_NUMBER_MESSAGE)]
+
+    _run(scenario())
+
+
+@pytest.mark.parametrize("off", ["number_leaks", "enabled"])
+def test_with_either_switch_off_a_count_is_left_to_run(off):
+    async def scenario():
+        _configure(**{off: False})
+        agent = _LoopingAgent(plan=(True,), cap=25, says=_counting)
+        app = BenchConsole(bridge=_LoopBridge(agent))
+        async with app.run_test(size=(132, 50)) as pilot:
+            await pilot.pause()
+            app._send("count")
+            await _until(pilot, lambda: agent.paragraphs and not app.bridge.busy
+                         and app._activity == "ready")
+            await pilot.pause(0.3)
+            assert agent.interrupted == [False] and agent.calls == ["count"]
+            assert not _entries(app, "loop") and not _entries(app, "auto")
+
+    _run(scenario())
+
+
+def test_loops_and_leaks_are_sent_on_out_of_one_budget():
+    async def scenario():
+        _configure(resumes=1)
+        app = BenchConsole(bridge=_Unwinding())
+        async with app.run_test(size=(132, 50)) as pilot:
+            await pilot.pause()
+            app._send("fix the flag pickup")
+            _loop_now(app)
+            app.bridge._events.put(TurnEvent("done", INTERRUPTED))
+            app.bridge.running = False
+            app._pump_agent()
+            assert app.bridge.submitted[1:] == [DEFAULT_MESSAGE]
+            app.bridge._events.put(TurnEvent("reasoning", "".join(map(_counting, range(20)))))
+            app._pump_agent()
+            app.bridge._events.put(TurnEvent("done", INTERRUPTED))
+            app.bridge.running = False
+            app._pump_agent()
+            app._pump_agent()
+            assert app.bridge.submitted[1:] == [DEFAULT_MESSAGE]
+            assert "next move is yours" in _entries(app, "loop")[1][1]
+
+    _run(scenario())
+
+
+@pytest.mark.parametrize("stuck,sent_on", [("numbers", False), ("loop", True)])
+def test_switching_number_leaks_off_mid_stop_calls_off_only_its_own_resume(stuck, sent_on):
+    async def scenario():
+        app = BenchConsole(bridge=_Unwinding())
+        async with app.run_test(size=(132, 50)) as pilot:
+            await pilot.pause()
+            app._send("fix the flag pickup")
+            if stuck == "loop":
+                _loop_now(app)
+            else:
+                app.bridge._events.put(
+                    TurnEvent("reasoning", "".join(map(_counting, range(20)))))
+                app._pump_agent()
+            assert app._loop_resume == "planned"
+            app.run_keyline_action("loop-number-leaks")
+            app.bridge._events.put(TurnEvent("done", INTERRUPTED))
+            app.bridge.running = False
+            app._pump_agent()
+            app._pump_agent()
+            assert len(app.bridge.submitted) == (2 if sent_on else 1)
+
+    _run(scenario())
+
+
+def test_a_new_conversation_keeps_the_switches_and_starts_the_count_again():
+    async def scenario():
+        _configure(max_numbers=50, any_step=True)
+        app = BenchConsole(bridge=_StubBridge())
+        app.bridge.new_session = lambda: True
+        async with app.run_test(size=(132, 50)) as pilot:
+            await _settle(pilot)
+            before = app._loop_settings
+            assert before.max_numbers == 50 and before.any_step is True
+            counted = "".join(f"{n}, " for n in range(1, 46))
+            assert app._loop_watch.feed("reasoning", counted) is None
+            app._loop_resumes = 2
+            app._start_new_session()
+            await app.workers.wait_for_complete()
+            await _settle(pilot)
+            assert app._loop_settings == before
+            assert app._loop_resumes == 0 and app._loop_resume == ""
+            # Ten more would have been past fifty; here they are only ten.
+            assert app._loop_watch.feed("reasoning", "46, 47, 48, 49, 50, 51, 52, ") is None
+            # ...and the switch still throws, for this conversation and the next.
+            app.run_keyline_action("loop-number-leaks")
+            assert app._loop_watch.feed("reasoning", "".join(map(_counting, range(9)))) is None
+        again = BenchConsole(bridge=_StubBridge())
+        async with again.run_test(size=(132, 50)) as pilot:
+            await _settle(pilot)
+            assert again._loop_settings.number_leaks is False
+            assert again._loop_settings.max_numbers == 50
+
+    _run(scenario())
+
+
+def test_a_task_window_stops_a_number_leak_when_scheduled_is_on():
+    async def scenario():
+        _configure(scheduled=True)
+        app = BenchConsole(bridge=_StubBridge())
+        async with app.run_test(size=(132, 50)) as pilot:
+            await pilot.pause()
+            window, bridge = _Window(), _Unwinding()
+            bridge.running = True
+            sent = await _with_task_window(pilot, app, window, bridge)
+            app._task_loop_turn_started(auto=False)
+            bridge._events.put(TurnEvent("delta", "".join(map(_counting, range(20)))))
+            app._pump_task_bridge()
+            assert window.statuses[-1].startswith(
+                "Number leak detected — the model counted through 301 numbers in the answer")
+            bridge._events.put(TurnEvent("done", ""))
+            bridge.running = False
+            app._pump_task_bridge()
+            assert sent == [(DEFAULT_NUMBER_MESSAGE, True)]
+
+    _run(scenario())
+
+
+def test_a_reloaded_conversation_shows_either_resume_as_auto():
+    async def scenario():
+        app = BenchConsole(bridge=_StubBridge())
+        async with app.run_test(size=(132, 50)) as pilot:
+            await pilot.pause()
+            app._replay([
+                {"role": "user", "content": "where were the calls"},
+                {"role": "user", "content": DEFAULT_NUMBER_MESSAGE},
+                {"role": "assistant", "content": ANSWER},
+            ])
+            assert [k for k, _t in _entries(app)] == ["user", "auto", "reply"]
 
     _run(scenario())

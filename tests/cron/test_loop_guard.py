@@ -16,7 +16,12 @@ import threading
 import time
 from unittest.mock import MagicMock, patch
 
-from agent.loop_detect import DEFAULT_MESSAGE, LoopSettings, scheduled_settings
+from agent.loop_detect import (
+    DEFAULT_MESSAGE,
+    DEFAULT_NUMBER_MESSAGE,
+    LoopSettings,
+    scheduled_settings,
+)
 from cron.loop_guard import run_watched
 
 PARAGRAPH = (
@@ -34,7 +39,8 @@ class _LoopingAgent:
     which is what a stale interrupt does to the real agent's next turn.
     """
 
-    def __init__(self, plan, cap: int = 60) -> None:
+    def __init__(self, plan, cap: int = 60, says=None) -> None:
+        self.says = says or (lambda n: PARAGRAPH + "\n\n")
         self.plan = list(plan)
         self.cap = cap
         self._interrupt_requested = False
@@ -74,7 +80,7 @@ class _LoopingAgent:
                 "messages": history + [{"role": "assistant", "content": ANSWER}],
                 "completed": True,
             }
-        for _count in range(self.cap):
+        for count in range(self.cap):
             if self._interrupt_requested:
                 return {
                     "final_response": "Operation interrupted.",
@@ -83,7 +89,7 @@ class _LoopingAgent:
                     "completed": False,
                 }
             self.stream_threads.append(threading.current_thread().name)
-            self.reasoning_callback(PARAGRAPH + "\n\n")
+            self.reasoning_callback(self.says(count))
             time.sleep(0.005)
         return {"final_response": "gave up", "messages": history, "completed": True}
 
@@ -117,6 +123,31 @@ def test_a_run_that_keeps_looping_is_ended_and_reported_as_failed():
     assert "Loop Detect stopped the run" in result["error"]
     assert "came round 3 times in the thinking" in result["error"]
     assert "sent on twice" in result["error"]
+
+
+def _counting(piece: int) -> str:
+    return "".join(f"{218 + 14 * n}, " for n in range(piece * 50, piece * 50 + 50))
+
+
+def test_a_run_stuck_counting_is_stopped_and_told_to_stop_counting():
+    agent = _LoopingAgent(plan=(True, False), cap=200, says=_counting)
+    result = run_watched(agent, "go", settings=LoopSettings())
+    assert result["final_response"] == ANSWER
+    assert [c["message"] for c in agent.calls] == ["go", DEFAULT_NUMBER_MESSAGE]
+    assert len(agent.stream_threads) < agent.cap
+
+
+def test_a_run_that_keeps_counting_is_reported_as_failed_with_the_count():
+    agent = _LoopingAgent(plan=(True, True), cap=200, says=_counting)
+    result = run_watched(agent, "go", settings=LoopSettings(resumes=1))
+    assert result["failed"] is True
+    assert "counted through 301 numbers in the thinking" in result["error"]
+
+
+def test_with_number_leaks_off_a_scheduled_run_may_count():
+    agent = _LoopingAgent(plan=(True,), cap=20, says=_counting)
+    result = run_watched(agent, "go", settings=LoopSettings(number_leaks=False))
+    assert result["final_response"] == "gave up" and agent.interrupts == 0
 
 
 def test_resumes_zero_stops_without_sending_anything():

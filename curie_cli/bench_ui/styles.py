@@ -813,6 +813,13 @@ Collapsible > Contents {
     margin-bottom: 1;
 }
 
+/* The number leaks' switches, under the loop's dials and above their own. */
+#number-switches {
+    height: auto;
+    margin-top: 1;
+    margin-bottom: 1;
+}
+
 /* One dial a row, as in the chatter block — with a label column wide
    enough for MIN WORDS. */
 .loop-dial {

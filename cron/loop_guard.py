@@ -9,7 +9,8 @@ or for hours, and spends tokens the whole time.
 With LOOP DETECT and its SCHEDULED switch both on, :func:`run_watched` runs
 the job's turn the way the bench console runs one of its own: the stream is
 fed to :class:`agent.loop_detect.LoopWatch`, and when a passage comes round
-REPEATS times the agent is interrupted the way Ctrl+C interrupts it in the CLI.
+REPEATS times — or, with NUMBER LEAKS on, a count runs past NUMBERS — the agent
+is interrupted the way Ctrl+C interrupts it in the CLI.
 Once the turn has returned — fully stopped, its conversation in hand — the run
 is continued in the same session with the resume message, up to RESUMES times.
 A run that loops again after that is ended and reported as failed, with the
@@ -25,7 +26,7 @@ import logging
 import threading
 from typing import Any, Callable, Dict, Optional
 
-from agent.loop_detect import Loop, LoopSettings, LoopWatch
+from agent.loop_detect import Loop, LoopSettings, LoopWatch, times
 
 logger = logging.getLogger(__name__)
 
@@ -33,16 +34,9 @@ logger = logging.getLogger(__name__)
 _HOOKS = ("reasoning_callback", "tool_start_callback")
 
 
-def _times(count: int) -> str:
-    return {1: "once", 2: "twice"}.get(count, f"{count} times")
-
-
 def describe(loop: Loop) -> str:
     """One line saying what was caught, for the log and a failed run's error."""
-    return (
-        f"the same passage came round {_times(loop.count)} in the {loop.where}: "
-        f"“{loop.quote()}”"
-    )
+    return f"{loop.summary()}: “{loop.quote()}”"
 
 
 class _TurnWatch:
@@ -183,7 +177,7 @@ def run_watched(
                 stopped["error"] = (
                     f"Loop Detect stopped the run: {describe(loop)}"
                     + (
-                        f" It had already been sent on {_times(resumes)}."
+                        f" It had already been sent on {times(resumes)}."
                         if resumes else ""
                     )
                 )
@@ -201,7 +195,7 @@ def run_watched(
             except Exception:
                 agent._interrupt_requested = False
             history = list(messages)
-            message = settings.message
+            message = settings.resume_message(loop)
     finally:
         for name, value in saved.items():
             try:
