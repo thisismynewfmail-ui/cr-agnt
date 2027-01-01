@@ -671,7 +671,9 @@ and — once the turn has fully stopped — sends the model:
 > Loop detected, break the loop and continue exactly as you were
 
 That message appears as an **AUTO** entry, and the model carries on from there
-with the conversation as it was when the loop was stopped.
+with the conversation as it was when the loop was stopped. A reply stuck
+counting instead of repeating is caught too: see [NUMBER
+LEAKS](#number-leaks-a-reply-stuck-counting).
 
 | Setting | Key | Default | What it does |
 |---------|-----|---------|--------------|
@@ -681,6 +683,10 @@ with the conversation as it was when the loop was stopped.
 | MIN WORDS | `ui.loop_detect.min_words` | 8 | Lines shorter than this never count (3–100) |
 | RESUMES | `ui.loop_detect.resumes` | 3 | How many times in a row the model is sent on before the next move is left to you; counted from your last message. 0 stops without sending anything (0–100) |
 | — | `ui.loop_detect.message` | the sentence above | What is sent to set the model going again |
+| NUMBER LEAKS | `ui.loop_detect.number_leaks` | on | Watch for a reply stuck [counting](#number-leaks-a-reply-stuck-counting) as well. Does nothing while LOOP DETECT is off |
+| ANY STEP | `ui.loop_detect.any_step` | off | Count a run that keeps rising or falling by uneven amounts too, not only by the same amount each time |
+| NUMBERS | `ui.loop_detect.max_numbers` | 300 | How many numbers in a row are let through (25–2,000, in steps of 25) |
+| — | `ui.loop_detect.number_message` | [see below](#number-leaks-a-reply-stuck-counting) | What is sent after a number leak |
 
 What counts as a loop is strict, so an honest answer is left alone:
 
@@ -696,7 +702,42 @@ What counts as a loop is strict, so an honest answer is left alone:
 changing conversation before the resume goes out — calls the resume off: the
 next move is yours.
 
-**SCHEDULED** extends the same watch to scheduled tasks:
+### NUMBER LEAKS: a reply stuck counting
+
+A model can also get stuck without repeating itself: it writes a number, then
+the next, and keeps going — "218, 232, 246, 260 …" and on into the thousands.
+Every number is new, so no passage ever comes round. **NUMBER LEAKS** watches
+for that pattern and handles it the same way: the turn is stopped, a **LOOP**
+entry quotes the two ends of the count, and the model is sent, as **AUTO**:
+
+> Number leak detected, stop counting and continue exactly as you were
+
+It draws on the same RESUMES as a loop does. A run has to look like counting
+*and* go on for a long time, so numbers that were meant are left alone:
+
+- Each number has to move on from the last by the same step, up or down. Real
+  line numbers, prices and measurements don't. **ANY STEP** drops that
+  requirement, for a model that counts unevenly; a long sorted list of real
+  numbers is then counted as well.
+- Nothing new may come between the numbers. `1, 2, 3`, one number a line,
+  `Line 1 / Line 2 / Line 3` and `1: 0, 2: 0, 3: 0` are counting. A numbered
+  list whose items say something is not, and neither is the same number over
+  and over.
+- Up to **NUMBERS** in a row are always let through: 300 is enough for a whole
+  0–255 table. Raise it if you ask for longer sequences than that.
+
+Unlike passages, numbers inside code blocks do count, because a model can get
+stuck inside one. Text being written into a tool call (a file, say) is not
+watched, for loops or for numbers.
+
+### Where it applies
+
+Every switch and dial takes effect at once, carries over to new conversations
+and to the next time the console opens, and follows a change made in another
+console window. The counts themselves start again with each response.
+
+**SCHEDULED** extends the same watch — loops and number leaks both — to
+scheduled tasks:
 
 - **Runs the scheduler fires.** These happen in the gateway, with nobody
   watching — and a looping stream counts as activity, so the inactivity
@@ -709,7 +750,7 @@ next move is yours.
 - **Turns typed into a task's window.** Stopped and sent on the same way; the
   window's status line says so.
 
-In a task's window, the resume message shows as **AUTO**.
+In a task's window, either resume message shows as **AUTO**.
 
 Turned off, nothing is watched, nothing is stopped and nothing is sent: replies
 stream exactly as they did before the setting existed.

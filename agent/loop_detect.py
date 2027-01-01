@@ -37,6 +37,14 @@ alarm interrupts a model that was doing nothing wrong:
   same "Let me look at the next file." before each of a run of tool calls is
   progress, not repetition.
 
+NUMBER LEAKS is the other way to get stuck, and the other thing watched for: a
+model that starts counting — "218, 232, 246, 260 …" — and never stops. Nothing
+in it repeats, so none of the above sees it; :mod:`agent.number_leak` does, with
+a limit of its own. It is a sub-switch of the same feature, fed by the same
+:class:`LoopWatch` and reported as the same :class:`Loop`, so everything that
+happens to a loop — the stop, the wait for it, the resume, the RESUMES budget,
+SCHEDULED — happens to a leak without either caller telling them apart.
+
 The work per streamed piece is a scan of that piece for newlines and a
 dictionary lookup per finished line — nothing that grows with the length of
 the reply, so watching costs the stream nothing. Off, nothing here runs at
@@ -49,9 +57,23 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, Optional, Tuple
 
+from agent.number_leak import NumberLeakDetector
+
 #: What the console sends to set the model going again, as the report asked
 #: for it. ``ui.loop_detect.message`` in ``config.yaml`` replaces it.
 DEFAULT_MESSAGE = "Loop detected, break the loop and continue exactly as you were"
+
+#: The same for a number leak. Its own words, because "break the loop" is no
+#: help to a model that is not looping, and "continue exactly as you were" on
+#: its own is an instruction to go on counting.
+#: ``ui.loop_detect.number_message`` replaces it.
+DEFAULT_NUMBER_MESSAGE = (
+    "Number leak detected, stop counting and continue exactly as you were"
+)
+
+#: What kind of stuck a :class:`Loop` is.
+PASSAGE = "passage"
+NUMBERS = "numbers"
 
 #: Characters of one line, with no newline, before it is cut at its sentence
 #: ends and the sentences counted on their own. Long enough that an ordinary
@@ -105,6 +127,30 @@ class LoopSettings:
     resumes: int = 3
     #: What is sent to set the model going again.
     message: str = DEFAULT_MESSAGE
+    #: NUMBER LEAKS: watch for a model that has started counting, too. A
+    #: sub-switch, like SCHEDULED: it does nothing while ``enabled`` is off.
+    number_leaks: bool = True
+    #: NUMBERS: how many numbers in a row a count is allowed. Far more than a
+    #: loop is allowed repeats, because counting is often what was asked for:
+    #: the default lets a whole 0–255 table through, and still stops a leak
+    #: long before the thousands one runs to when nobody is watching.
+    max_numbers: int = 300
+    #: ANY STEP: count a run that keeps rising (or falling) by uneven amounts
+    #: as well, rather than only by the same amount each time. Off by default:
+    #: a long sorted list of real numbers does that too.
+    any_step: bool = False
+    #: What is sent to set the model going again after a number leak.
+    number_message: str = DEFAULT_NUMBER_MESSAGE
+
+    def resume_message(self, loop: "Optional[Loop]" = None) -> str:
+        """What to send a model that was stopped for ``loop``."""
+        if loop is not None and loop.kind == NUMBERS:
+            return self.number_message
+        return self.message
+
+    def is_resume(self, text: str) -> bool:
+        """Whether a message in a conversation is one Loop Detect sent."""
+        return text in (self.message, self.number_message)
 
 
 #: Each numeric setting's range and the step its ◄ ► buttons move it by.
@@ -112,6 +158,7 @@ RANGES: Dict[str, Tuple[int, int, int]] = {
     "repeats": (2, 100, 1),
     "min_words": (3, 100, 1),
     "resumes": (0, 100, 1),
+    "max_numbers": (25, 2000, 25),
 }
 
 
@@ -137,8 +184,6 @@ def read_loop_settings(node: Any) -> LoopSettings:
     """
     node = node if isinstance(node, dict) else {}
     defaults = LoopSettings()
-    message = node.get("message")
-    message = " ".join(str(message).split()) if isinstance(message, str) else ""
     return LoopSettings(
         enabled=_switch(node.get("enabled"), defaults.enabled),
         scheduled=_switch(node.get("scheduled"), defaults.scheduled),
@@ -147,8 +192,19 @@ def read_loop_settings(node: Any) -> LoopSettings:
             "min_words", node.get("min_words", defaults.min_words)
         ),
         resumes=clamp_loop_setting("resumes", node.get("resumes", defaults.resumes)),
-        message=message or defaults.message,
+        message=_sentence(node.get("message"), defaults.message),
+        number_leaks=_switch(node.get("number_leaks"), defaults.number_leaks),
+        max_numbers=clamp_loop_setting(
+            "max_numbers", node.get("max_numbers", defaults.max_numbers)
+        ),
+        any_step=_switch(node.get("any_step"), defaults.any_step),
+        number_message=_sentence(node.get("number_message"), defaults.number_message),
     )
+
+
+def _sentence(value: Any, default: str) -> str:
+    """A stored message on one line; blank or not text at all is the default."""
+    return (" ".join(value.split()) if isinstance(value, str) else "") or default
 
 
 def _switch(value: Any, default: bool) -> bool:
@@ -179,15 +235,37 @@ def scheduled_settings(config: Any) -> Optional[LoopSettings]:
 # ── Detection ────────────────────────────────────────────────────────────
 
 
+def times(count: int) -> str:
+    """``once``, ``twice``, ``3 times`` — how a count reads in a sentence."""
+    return {1: "once", 2: "twice"}.get(count, f"{count} times")
+
+
 @dataclass(frozen=True)
 class Loop:
-    """A passage that has come round ``count`` times in one response."""
+    """A model caught stuck, in one response.
 
-    #: The passage as it was written the time that tripped the detector.
+    Either a passage that has come round ``count`` times, or — ``kind`` is
+    :data:`NUMBERS` — a count that has gone on for ``count`` numbers.
+    """
+
+    #: The passage as it was written the time that tripped the detector, or
+    #: the two ends of the count.
     passage: str
     count: int
     #: ``thinking`` or ``answer``: which stream it was found in.
     where: str
+    kind: str = PASSAGE
+
+    @property
+    def title(self) -> str:
+        """What it is called: ``Loop``, or ``Number leak``."""
+        return "Number leak" if self.kind == NUMBERS else "Loop"
+
+    def summary(self) -> str:
+        """What happened, as a clause any surface can build a sentence on."""
+        if self.kind == NUMBERS:
+            return f"the model counted through {self.count:,} numbers in the {self.where}"
+        return f"the same passage came round {times(self.count)} in the {self.where}"
 
     def quote(self, limit: int = QUOTE_CHARS) -> str:
         """The passage, cut to ``limit`` characters at a word for quoting."""
@@ -321,7 +399,9 @@ class LoopWatch:
     """The two streams of one turn, each watched on its own.
 
     The thinking and the answer are counted apart: a model that thinks a
-    paragraph and then answers with it has said it twice, not looped.
+    paragraph and then answers with it has said it twice, not looped. Each is
+    watched for a passage coming round and, with NUMBER LEAKS on, for a count
+    that will not end.
     """
 
     #: The turn events that carry streamed text, and which stream each is.
@@ -330,14 +410,28 @@ class LoopWatch:
     def __init__(self, settings: LoopSettings) -> None:
         self.thinking = LoopDetector("thinking", settings.repeats, settings.min_words)
         self.answer = LoopDetector("answer", settings.repeats, settings.min_words)
+        self.number_leaks = settings.number_leaks
+        self.numbers = {
+            stream: NumberLeakDetector(settings.max_numbers, settings.any_step)
+            for stream in self.STREAMS.values()
+        }
 
     def configure(self, settings: LoopSettings) -> None:
         for detector in (self.thinking, self.answer):
             detector.configure(settings.repeats, settings.min_words)
+        switched = settings.number_leaks != self.number_leaks
+        self.number_leaks = settings.number_leaks
+        for counter in self.numbers.values():
+            counter.configure(settings.max_numbers, settings.any_step)
+            if switched:
+                # Switched on mid-reply, it counts from here.
+                counter.reset()
 
     def reset(self) -> None:
         self.thinking.reset()
         self.answer.reset()
+        for counter in self.numbers.values():
+            counter.reset()
 
     def feed(self, kind: str, text: str) -> Optional[Loop]:
         """A turn event's text. Only ``reasoning`` and ``delta`` are watched."""
@@ -345,18 +439,28 @@ class LoopWatch:
         if stream is None:
             return None
         detector = self.thinking if stream == "thinking" else self.answer
-        return detector.feed(text)
+        loop = detector.feed(text)
+        if loop is not None or not self.number_leaks:
+            return loop
+        run = self.numbers[stream].feed(text)
+        if run is None:
+            return None
+        return Loop(passage=run.sample, count=run.count, where=stream, kind=NUMBERS)
 
 
 __all__ = [
     "DEFAULT_MESSAGE",
+    "DEFAULT_NUMBER_MESSAGE",
     "LONG_LINE",
     "Loop",
     "LoopDetector",
     "LoopSettings",
     "LoopWatch",
+    "NUMBERS",
+    "PASSAGE",
     "RANGES",
     "clamp_loop_setting",
     "read_loop_settings",
     "scheduled_settings",
+    "times",
 ]

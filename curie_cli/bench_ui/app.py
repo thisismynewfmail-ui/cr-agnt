@@ -4065,9 +4065,9 @@ class BenchConsole(
                 # someone else's prose under YOU. The line as it was typed is
                 # what the reader said.
                 typed = _as_typed(text).strip()
-                # Loop Detect's message is stored as the user's turn, which
-                # it is to the model; it comes back as what it was — AUTO.
-                kind = "auto" if typed == self._loop_settings.message else asks
+                # Loop Detect's messages are stored as the user's turn, which
+                # they are to the model; they come back as what they were — AUTO.
+                kind = "auto" if self._loop_settings.is_resume(typed) else asks
                 pane.write(kind, typed)
                 shown += 1
             elif role == "assistant":

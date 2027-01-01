@@ -2632,6 +2632,14 @@ class PanelPane(VerticalScroll):
         ("resumes", "RESUMES"),
     )
 
+    #: Loop Detect's other half, under a switch of its own: a reply stuck
+    #: counting rather than repeating. NUMBERS is its dial.
+    NUMBER_ROWS = (
+        ("loop-number-leaks", "NUMBER LEAKS", "· stop a reply stuck counting"),
+        ("loop-any-step", "ANY STEP", "· uneven steps count as well"),
+    )
+    NUMBER_DIALS = (("numbers", "NUMBERS"),)
+
     #: What the agent may do without asking. Its own block, beside nothing
     #: else, because these are the two switches on the page that change what
     #: the agent can *do* rather than how the console looks.
@@ -2732,16 +2740,20 @@ class PanelPane(VerticalScroll):
                 yield ToggleSwitch(switch_id, label, blurb, id=f"switch-{switch_id}")
         yield Static("", id="vision-note", classes="note")
 
-        yield _head("LOOP DETECT — a reply that repeats itself")
-        with Vertical(id="loop-switches"):
-            for switch_id, label, blurb in self.LOOP_ROWS:
-                yield ToggleSwitch(switch_id, label, blurb, id=f"switch-{switch_id}")
-        for dial, label in self.LOOP_DIALS:
-            with Horizontal(classes="loop-dial"):
-                yield Static(label, classes="loop-label")
-                yield PanelButton("◄", f"loop-{dial}-down", id=f"loop-{dial}-down")
-                yield PanelButton("►", f"loop-{dial}-up", id=f"loop-{dial}-up")
-                yield Static("", id=f"loop-{dial}-readout", classes="note loop-readout")
+        yield _head("LOOP DETECT — a reply that gets stuck")
+        for switches, rows, dials in (
+            ("loop-switches", self.LOOP_ROWS, self.LOOP_DIALS),
+            ("number-switches", self.NUMBER_ROWS, self.NUMBER_DIALS),
+        ):
+            with Vertical(id=switches):
+                for switch_id, label, blurb in rows:
+                    yield ToggleSwitch(switch_id, label, blurb, id=f"switch-{switch_id}")
+            for dial, label in dials:
+                with Horizontal(classes="loop-dial"):
+                    yield Static(label, classes="loop-label")
+                    yield PanelButton("◄", f"loop-{dial}-down", id=f"loop-{dial}-down")
+                    yield PanelButton("►", f"loop-{dial}-up", id=f"loop-{dial}-up")
+                    yield Static("", id=f"loop-{dial}-readout", classes="note loop-readout")
         yield Static("", id="loop-note", classes="note")
 
         yield _head("ACCESS — approvals and sudo")
@@ -3086,6 +3098,8 @@ class PanelPane(VerticalScroll):
             for switch_id, state in (
                 ("loop-detect", settings.enabled),
                 ("loop-scheduled", settings.scheduled),
+                ("loop-number-leaks", settings.number_leaks),
+                ("loop-any-step", settings.any_step),
             ):
                 self.query_one(f"#switch-{switch_id}", ToggleSwitch).set_on(state)
         except Exception:
@@ -3104,6 +3118,7 @@ class PanelPane(VerticalScroll):
                 + ("once" if settings.resumes == 1 else f"{settings.resumes} times")
                 + " after each message"
             ),
+            "numbers": f"{settings.max_numbers:,} · in a row are let through",
         }
         for dial, text in readouts.items():
             try:
@@ -3136,12 +3151,20 @@ class PanelPane(VerticalScroll):
             "Only whole lines of at least MIN WORDS count, word for word — "
             "code, tables and short lines never do — and each response is "
             "counted on its own, so a tool call starts the count again.",
+            "NUMBER LEAKS: a count that moves by the same step, with nothing "
+            "new between the numbers, is stopped once it runs past NUMBERS. "
+            "It shares RESUMES, and the model is sent:"
+            if settings.number_leaks
+            else "NUMBER LEAKS is off — a reply may count for as long as it "
+            "likes. When on, one that runs past NUMBERS is stopped and the "
+            "model is sent:",
+            f"“{settings.number_message}”",
             "SCHEDULED covers the runs the gateway fires and turns typed into "
             "a task's window; a run that loops more often than RESUMES allows "
             "is ended and reported as failed. Nothing is watched there while "
             "LOOP DETECT itself is off.",
-            "Saved to config.yaml under ui.loop_detect; the message is "
-            "ui.loop_detect.message.",
+            "Saved to config.yaml under ui.loop_detect; the messages are "
+            "ui.loop_detect.message and ui.loop_detect.number_message.",
         ]
         try:
             self.query_one("#loop-note", Static).update(

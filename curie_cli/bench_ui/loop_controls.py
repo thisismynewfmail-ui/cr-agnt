@@ -9,6 +9,10 @@ conversation the next turn is built from is the finished one — the console
 sends the model the resume message, as an AUTO entry, and the work carries
 on.
 
+NUMBER LEAKS — a model that has started counting and cannot stop — goes the
+same way at every step. It is told apart in two places only: what the LOOP
+entry says happened, and which message sets the model going again.
+
 With SCHEDULED on as well, the same happens to a turn typed into a
 scheduled task's window (the window's own turn, run by this console — the
 runs the gateway fires are watched by :mod:`cron.loop_guard`). The window has
@@ -30,10 +34,12 @@ from dataclasses import replace
 from typing import List, Optional
 
 from agent.loop_detect import (
+    NUMBERS,
     RANGES,
     Loop,
     LoopSettings,
     LoopWatch,
+    times,
 )
 
 #: The PANEL's dials: (dial id, label, LoopSettings field). The id is what
@@ -42,7 +48,16 @@ DIALS = (
     ("repeats", "REPEATS", "repeats"),
     ("words", "MIN WORDS", "min_words"),
     ("resumes", "RESUMES", "resumes"),
+    ("numbers", "NUMBERS", "max_numbers"),
 )
+
+#: The block's switches, by the action each sends: the LoopSettings field.
+SWITCHES = {
+    "loop-detect": "enabled",
+    "loop-scheduled": "scheduled",
+    "loop-number-leaks": "number_leaks",
+    "loop-any-step": "any_step",
+}
 
 _DIAL_FIELDS = {dial: field for dial, _label, field in DIALS}
 _FIELD_LABELS = {field: label for _dial, label, field in DIALS}
@@ -59,9 +74,9 @@ _RESIDUE = frozenset({"delta", "reasoning", "tool_gen"})
 BOUNDARIES = frozenset({"tool", "compacting", "compacted"})
 
 
-def times(count: int) -> str:
-    """``once``, ``twice``, ``3 times`` — how a count reads in a sentence."""
-    return {1: "once", 2: "twice"}.get(count, f"{count} times")
+def _sent_on(loop: Loop) -> str:
+    """What the model is about to be told, for a sentence saying so."""
+    return "stop counting" if loop.kind == NUMBERS else "break the loop"
 
 
 class LoopControlsMixin:
@@ -77,15 +92,20 @@ class LoopControlsMixin:
         #: turn is still unwinding) or "due" (it has ended; sent once its
         #: worker thread is gone).
         self._loop_resume = ""
-        #: Automatic resumes since the reader's own last message.
+        #: What that resume is for, which decides what it says.
+        self._loop_resume_for: Optional[Loop] = None
+        #: Automatic resumes since the reader's own last message. One budget
+        #: for loops and number leaks together: a model that gets stuck one
+        #: way and then the other is as stuck as one that does either twice.
         self._loop_resumes = 0
-        # The same four, for a turn typed into a scheduled task's window —
+        # The same five, for a turn typed into a scheduled task's window —
         # its own bridge, its own turn, so its own watch. ``_task_loop_for``
         # is the run the resume belongs to: the window can be stepped to
         # another run while the stopped turn unwinds.
         self._task_loop_watch = LoopWatch(self._loop_settings)
         self._task_loop_stopping: Optional[Loop] = None
         self._task_loop_resume = ""
+        self._task_loop_resume_for: Optional[Loop] = None
         self._task_loop_resumes = 0
         self._task_loop_for = ""
 
@@ -128,10 +148,13 @@ class LoopControlsMixin:
             # nothing left to stop, and nothing to resume.
             self._loop_watch.reset()
             return
-        self._loop_stopping = loop
+        self._loop_stopping = self._loop_resume_for = loop
         self._loop_resume = "planned" if resume else ""
         if resume:
-            then = "The model will be told to break the loop and carry on once it has stopped."
+            then = (
+                f"The model will be told to {_sent_on(loop)} and carry on once "
+                "it has stopped."
+            )
         elif settings.resumes == 0:
             then = "RESUMES is 0, so nothing is sent — the next move is yours."
         else:
@@ -139,10 +162,11 @@ class LoopControlsMixin:
                 f"It has been sent on {times(self._loop_resumes)} since your last "
                 "message, so it is not sent on again — the next move is yours."
             )
+        what = loop.summary()
         self._write(
             "loop",
-            f"The same passage came round {times(loop.count)} in the {loop.where} — "
-            f"the turn was stopped, as Ctrl+C would. {then}\n“{loop.quote()}”",
+            f"{what[0].upper()}{what[1:]} — the turn was stopped, as Ctrl+C "
+            f"would. {then}\n“{loop.quote()}”",
         )
 
     def _loop_turn_ended(self) -> bool:
@@ -177,7 +201,9 @@ class LoopControlsMixin:
         if not self._loop_settings.enabled:
             return
         self._loop_resumes += 1
-        self._begin_turn(self._loop_settings.message, kind="auto")
+        self._begin_turn(
+            self._loop_settings.resume_message(self._loop_resume_for), kind="auto"
+        )
 
     def _loop_cancel(self) -> bool:
         """Call off a resume not yet sent. Returns whether there was one.
@@ -228,12 +254,11 @@ class LoopControlsMixin:
             # Already over: nothing to stop and nothing to resume.
             self._task_loop_watch.reset()
             return
-        self._task_loop_stopping = loop
+        self._task_loop_stopping = self._task_loop_resume_for = loop
         self._task_loop_resume = "planned" if resume else ""
         self._task_loop_for = str(getattr(window, "session_id", "") or "")
         window.set_status(
-            f"Loop detected — the same passage came round {times(loop.count)} "
-            f"in the {loop.where}. Stopping"
+            f"{loop.title} detected — {loop.summary()}. Stopping"
             + (", then sending it on." if resume else "; the next move is yours.")
         )
 
@@ -260,7 +285,9 @@ class LoopControlsMixin:
         if str(getattr(window, "session_id", "") or "") != self._task_loop_for:
             return
         self._task_loop_resumes += 1
-        self._send_into_task(self._loop_settings.message, auto=True)
+        self._send_into_task(
+            self._loop_settings.resume_message(self._task_loop_resume_for), auto=True
+        )
 
     def _task_loop_cancel(self) -> bool:
         """Call off the window's resume. Returns whether there was one."""
@@ -278,10 +305,9 @@ class LoopControlsMixin:
 
     def _loop_action(self, action: str) -> None:
         """Every control in the LOOP DETECT block, by its keyline action."""
-        if action == "loop-detect":
-            self._set_loop(enabled=not self._loop_settings.enabled)
-        elif action == "loop-scheduled":
-            self._set_loop(scheduled=not self._loop_settings.scheduled)
+        switch = SWITCHES.get(action)
+        if switch is not None:
+            self._set_loop(**{switch: not getattr(self._loop_settings, switch)})
         elif action.endswith(("-up", "-down")):
             dial = action[len("loop-"):].rsplit("-", 1)[0]
             field = _DIAL_FIELDS.get(dial)
@@ -329,6 +355,14 @@ class LoopControlsMixin:
             self._task_loop_watch.reset()
             if not now:
                 self._task_loop_cancel()
+        if before.number_leaks and not after.number_leaks:
+            # And for NUMBER LEAKS alone: a resume for one goes with it. A
+            # resume for a loop is none of this switch's business.
+            if self._loop_resume_for is not None and self._loop_resume_for.kind == NUMBERS:
+                self._loop_cancel()
+            task = self._task_loop_resume_for
+            if task is not None and task.kind == NUMBERS:
+                self._task_loop_cancel()
         self._sync_loop_panel()
 
     def _loop_sentence(self, before: LoopSettings, after: LoopSettings) -> str:
@@ -358,6 +392,27 @@ class LoopControlsMixin:
                 "SCHEDULED on — a scheduled task's run that loops is stopped "
                 "and sent on too, from its next turn."
             )
+        if before.number_leaks != after.number_leaks:
+            if not after.number_leaks:
+                return "NUMBER LEAKS off — a reply may count for as long as it likes."
+            return (
+                f"NUMBER LEAKS on — a reply that counts past {after.max_numbers:,} "
+                "numbers in a row is stopped"
+                + ("." if after.enabled else ", once LOOP DETECT itself is on.")
+            )
+        if before.any_step != after.any_step:
+            return (
+                "ANY STEP on — numbers that keep rising or falling by uneven "
+                "amounts count as well."
+                if after.any_step
+                else "ANY STEP off — only numbers moving by the same step each "
+                "time count."
+            )
+        if before.max_numbers != after.max_numbers:
+            return (
+                f"NUMBERS {after.max_numbers:,} — a count that long is let "
+                "through; one that goes on past it is stopped."
+            )
         if before.repeats != after.repeats:
             return f"REPEATS {after.repeats} — the same passage {times(after.repeats)} stops the turn."
         if before.min_words != after.min_words:
@@ -366,7 +421,7 @@ class LoopControlsMixin:
             )
         if before.resumes != after.resumes:
             if after.resumes == 0:
-                return "RESUMES 0 — a loop is stopped and left for you; nothing is sent."
+                return "RESUMES 0 — a stuck reply is stopped and left for you; nothing is sent."
             return (
                 f"RESUMES {after.resumes} — the model is sent on up to "
                 f"{times(after.resumes)} after each of your messages."
@@ -411,4 +466,4 @@ class LoopControlsMixin:
         return ["Loop Detect settings"]
 
 
-__all__ = ["BOUNDARIES", "DIALS", "LoopControlsMixin", "times"]
+__all__ = ["BOUNDARIES", "DIALS", "SWITCHES", "LoopControlsMixin", "times"]

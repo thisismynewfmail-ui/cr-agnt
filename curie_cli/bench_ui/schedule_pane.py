@@ -37,7 +37,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
 from textual.widgets import DataTable, Input, Static, TextArea
 
-from agent.loop_detect import DEFAULT_MESSAGE
+from agent.loop_detect import LoopSettings
 from curie_cli.bench_ui import dos, naming, schedule
 from curie_cli.bench_ui.panes import (
     Composer,
@@ -394,13 +394,13 @@ class TaskWindow(Vertical):
             if _is_dos(palette)
             else _BENCH_MARKS
         )
-        # Loop Detect's resume message is stored as the user's turn, which it
-        # is to the model; it is shown as what it was — sent automatically.
-        settings = getattr(self.app, "_loop_settings", None)
-        resume = getattr(settings, "message", "") or DEFAULT_MESSAGE
+        # Loop Detect's resume messages are stored as the user's turn, which
+        # they are to the model; they are shown as what they were — sent
+        # automatically.
+        loops = getattr(self.app, "_loop_settings", None) or LoopSettings()
         rows = []
         for role, text in messages:
-            kind = "reply" if role != "user" else "auto" if text == resume else "user"
+            kind = "reply" if role != "user" else "auto" if loops.is_resume(text) else "user"
             full, _short, tone = marks.get(kind, ("", "", "dim"))
             line = Text(no_wrap=False)
             line.append(f"{full} ", style=f"bold {palette[tone]}")

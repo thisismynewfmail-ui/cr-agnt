@@ -121,14 +121,18 @@ KEY_CHATTER_WRITING = "ui.chatter.writing"
 
 #: Loop Detect (see :mod:`agent.loop_detect`): one section, so
 #: ``curie config`` shows it as a block. ``scheduled`` is read by the
-#: scheduler too (:mod:`cron.loop_guard`). ``message`` has no control on the
-#: PANEL — it is a sentence, set here when the stock one will not do.
+#: scheduler too (:mod:`cron.loop_guard`). The two messages have no control
+#: on the PANEL — each is a sentence, set here when the stock one will not do.
 KEY_LOOP_ENABLED = "ui.loop_detect.enabled"
 KEY_LOOP_SCHEDULED = "ui.loop_detect.scheduled"
 KEY_LOOP_REPEATS = "ui.loop_detect.repeats"
 KEY_LOOP_MIN_WORDS = "ui.loop_detect.min_words"
 KEY_LOOP_RESUMES = "ui.loop_detect.resumes"
 KEY_LOOP_MESSAGE = "ui.loop_detect.message"
+KEY_LOOP_NUMBER_LEAKS = "ui.loop_detect.number_leaks"
+KEY_LOOP_MAX_NUMBERS = "ui.loop_detect.max_numbers"
+KEY_LOOP_ANY_STEP = "ui.loop_detect.any_step"
+KEY_LOOP_NUMBER_MESSAGE = "ui.loop_detect.number_message"
 
 KEY_SKIN = "display.skin"
 
@@ -766,9 +770,13 @@ __all__ = [
     "KEY_DOS_SCANLINES",
     "KEY_FILL_MARGIN",
     "KEY_INDICATORS",
+    "KEY_LOOP_ANY_STEP",
     "KEY_LOOP_ENABLED",
+    "KEY_LOOP_MAX_NUMBERS",
     "KEY_LOOP_MESSAGE",
     "KEY_LOOP_MIN_WORDS",
+    "KEY_LOOP_NUMBER_LEAKS",
+    "KEY_LOOP_NUMBER_MESSAGE",
     "KEY_LOOP_REPEATS",
     "KEY_LOOP_RESUMES",
     "KEY_LOOP_SCHEDULED",
